@@ -1,0 +1,355 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/unionfind/solutions/gemini-4-neon_high/csharp/UnionFind.cs",
+  "source_sha256": "4d12d14e7f4e060aaa096d71fe99987bc86076bbde2bc1c1eac634e7d150ca4b",
+  "result_sha256": "9e9f25a1f53330fad75dca1c0417d75eb87c3431b8ac5c83319ce54ac4596e0b",
+  "hunks": [
+    {
+      "line": 1,
+      "remove": 0,
+      "insert": [
+        "using System;\n"
+      ]
+    },
+    {
+      "line": 4,
+      "remove": 1,
+      "insert": [
+        "public sealed unsafe class UnionFind\n",
+        "{\n",
+        "    // Arrays of at least one 16 KB page (4096 ints) are page-aligned; smaller ones are cache-line aligned.\n",
+        "    private const int PageAlignMinCount = 4096;\n",
+        "    private const int PageBytes = 16384;\n",
+        "    private const int CacheLineBytes = 128;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 9,
+      "remove": 1,
+      "insert": [
+        "    public UnionFind( int n )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 12,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( n > 0 )\n",
+        "        {\n",
+        "            nuint bytes = ( nuint ) n * sizeof( int );\n",
+        "            nuint alignment = n >= PageAlignMinCount ? ( nuint ) PageBytes : ( nuint ) CacheLineBytes;\n"
+      ]
+    },
+    {
+      "line": 16,
+      "remove": 2,
+      "insert": [
+        "            int* p = ( int* ) NativeMemory.AlignedAlloc( allocBytes, alignment );\n",
+        "\n",
+        "            // All bytes 0xFF make every entry -1: each element starts as the root of a set of size one.\n",
+        "            NativeMemory.Fill( p, bytes, 0xFF );\n"
+      ]
+    },
+    {
+      "line": 22,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int ParentOrSelf( int index, int parent )\n",
+        "    {\n",
+        "        // A negative entry holds a set size, so its parent is the index itself.\n",
+        "        return parent ^ ((parent ^ index) & (parent >> 31));\n",
+        "    }\n",
+        "\n",
+        "    ~UnionFind( )\n",
+        "    {\n",
+        "        if ( _parent != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _parent );\n"
+      ]
+    },
+    {
+      "line": 28,
+      "remove": 2,
+      "insert": [
+        "    public int Count\n",
+        "    {\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n"
+      ]
+    },
+    {
+      "line": 33,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public int Sets( ) => _sets;\n"
+      ]
+    },
+    {
+      "line": 36,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public int Parent( int x )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 39,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // The finalizer frees _parent, so every method keeps the object alive until its last\n",
+        "        // access through the raw pointer, even if the caller drops its last reference meanwhile.\n",
+        "        GC.KeepAlive( this );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 42,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public int Find( int x )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 46,
+      "remove": 1,
+      "insert": [
+        "        int r = ParentOrSelf( x, px );\n"
+      ]
+    },
+    {
+      "line": 48,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( pr >= 0 )\n",
+        "        {\n",
+        "            r = FindCompress( p, x, r, pr );\n",
+        "        }\n",
+        "\n",
+        "        GC.KeepAlive( this );\n",
+        "\n",
+        "        return r;\n"
+      ]
+    },
+    {
+      "line": 52,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool Union( int a, int b )\n",
+        "    {\n",
+        "        // find both roots\n"
+      ]
+    },
+    {
+      "line": 61,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        // sa & sb is negative only when both are, that is when ra and rb are already roots.\n",
+        "        if ( (sa & sb) >= 0 )\n",
+        "        {\n",
+        "            if ( sa >= 0 )\n",
+        "            {\n",
+        "                ra = FindCompress( p, a, ra, sa );\n"
+      ]
+    },
+    {
+      "line": 66,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            if ( sb >= 0 )\n",
+        "            {\n",
+        "                rb = FindCompress( p, b, rb, sb );\n"
+      ]
+    },
+    {
+      "line": 71,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        if ( ra == rb )\n",
+        "        {\n",
+        "            GC.KeepAlive( this );\n",
+        "\n",
+        "            return false;\n",
+        "        }\n",
+        "\n",
+        "        // Link the smaller set under the larger one. Sizes are stored negated,\n",
+        "        // so the lower entry belongs to the larger set.\n"
+      ]
+    },
+    {
+      "line": 76,
+      "remove": 1,
+      "insert": [
+        "        _sets--; // this field access also keeps the object alive past the last pointer write\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 80,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool Connected( int a, int b )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 89,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        // sa & sb is negative only when both are, that is when ra and rb are already roots.\n",
+        "        if ( (sa & sb) >= 0 )\n",
+        "        {\n",
+        "            if ( sa >= 0 )\n",
+        "            {\n",
+        "                ra = FindCompress( p, a, ra, sa );\n",
+        "            }\n",
+        "\n",
+        "            if ( sb >= 0 )\n",
+        "            {\n",
+        "                rb = FindCompress( p, b, rb, sb );\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 93,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        GC.KeepAlive( this );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 96,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public int SetSize( int x )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 99,
+      "remove": 2,
+      "insert": [
+        "        int px = p[x];\n",
+        "        int r = ParentOrSelf( x, px );\n"
+      ]
+    },
+    {
+      "line": 102,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( pr >= 0 )\n",
+        "        {\n",
+        "            pr = p[FindSlow( p, x, r, pr )];\n",
+        "        }\n",
+        "\n",
+        "        GC.KeepAlive( this );\n",
+        "\n",
+        "        // pr is now the root's entry, which holds the set size negated.\n",
+        "        return -pr;\n"
+      ]
+    },
+    {
+      "line": 106,
+      "remove": 2,
+      "insert": [
+        "    // Kept as a call where the caller is small and the slow path is rare.\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private static int FindSlow( int* p, int x, int parent, int gp ) => FindCompress( p, x, parent, gp );\n",
+        "\n",
+        "    // The same steps, inlined. A call anywhere in a loop, even one that never runs, makes\n",
+        "    // RyuJIT keep the loop's variables on the stack instead of in registers.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int FindCompress( int* p, int x, int parent, int gp )\n",
+        "    {\n",
+        "        // gp is the root: only x needs a new parent\n"
+      ]
+    },
+    {
+      "line": 109,
+      "remove": 1,
+      "insert": [
+        "        if ( ggp < 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 111,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 113,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // walk up to the root\n"
+      ]
+    },
+    {
+      "line": 115,
+      "remove": 1,
+      "insert": [
+        "        while ( (next = p[r]) >= 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 118,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // point x, its parent and the rest of the path at the root\n"
+      ]
+    },
+    {
+      "line": 120,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        if ( ggp != r )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 123,
+      "remove": 1,
+      "insert": [
+        "            do\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 127,
+      "remove": 1,
+      "insert": [
+        "            } while ( nxt != r );\n"
+      ]
+    },
+    {
+      "line": 129,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1240 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/heap/solutions/gemini-4-neon_high/csharp/Heap.cs",
+  "source_sha256": "d8ba7901ec4ce9b5715c433b9361782091873bfccc600c2f8ad7193f044b02ea",
+  "result_sha256": "0d57af55cad1c6eb225bd9cfce20e17e6ec899e3e858ec658b8878de81d53a29",
+  "hunks": [
+    {
+      "line": 5,
+      "remove": 3,
+      "insert": [
+        "public sealed unsafe class Heap\n",
+        "{\n",
+        "    [StructLayout( LayoutKind.Sequential )]\n",
+        "    private struct Entry\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 11,
+      "remove": 2,
+      "insert": [
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "        public Entry( long key, long value )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 17,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "    private const int EntryAlignment = 128;         // byte alignment of the entry array\n",
+        "    private const int InitialBufferLength = 128;    // entries in the first buffer, sentinel included\n",
+        "    private const int QuadGrowthLimit = 16384;      // Grow quadruples buffers shorter than this and doubles longer ones\n",
+        "    private const int SmallBuildMaxCount = 65536;   // the constructor builds heaps up to this size with HeapifySmall\n",
+        "    private const int FusedSubtreeMaxCount = 32768; // largest subtree that BuildSubtreeFused copies and heapifies at once (512 KB)\n",
+        "    private const int PrefetchThreshold = 2048;     // sift-downs prefetch three levels ahead in larger heaps\n",
+        "    private const int LeafReplaceMaxCount = 16384;  // TryReplace uses ReplaceFromLeaf in heaps up to this size\n"
+      ]
+    },
+    {
+      "line": 26,
+      "remove": 1,
+      "insert": [
+        "    private long _pfSink; // receives the prefetch loads, so the JIT cannot drop them\n"
+      ]
+    },
+    {
+      "line": 28,
+      "remove": 1,
+      "insert": [
+        "    public Heap( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 34,
+      "remove": 2,
+      "insert": [
+        "    public Heap( long[] keys, long[] values, int count )\n",
+        "    {\n",
+        "        if ( count <= 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 39,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 46,
+      "remove": 3,
+      "insert": [
+        "        nuint bytes = ( nuint ) bufLen * ( nuint ) sizeof( Entry );\n",
+        "\n",
+        "        Entry* arr = ( Entry* ) NativeMemory.AlignedAlloc( bytes, EntryAlignment );\n",
+        "        arr[0] = new Entry( long.MinValue, long.MinValue );\n"
+      ]
+    },
+    {
+      "line": 54,
+      "remove": 7,
+      "insert": [
+        "        nuint n = ( uint ) count;\n",
+        "        fixed ( long* kBase = keys )\n",
+        "        fixed ( long* vBase = values )\n",
+        "        {\n",
+        "            if ( n <= SmallBuildMaxCount )\n",
+        "            {\n",
+        "                CopyRange( arr + 1, kBase, vBase, n );\n",
+        "\n",
+        "                if ( n > 1 )\n",
+        "                {\n",
+        "                    HeapifySmall( arr, n );\n"
+      ]
+    },
+    {
+      "line": 62,
+      "remove": 2,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                BuildSubtreeFused( arr, kBase, vBase, n );\n"
+      ]
+    },
+    {
+      "line": 68,
+      "remove": 1,
+      "insert": [
+        "    ~Heap( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 70,
+      "remove": 1,
+      "insert": [
+        "        if ( ptr != null )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 72,
+      "remove": 1,
+      "insert": [
+        "            NativeMemory.AlignedFree( ptr );\n"
+      ]
+    },
+    {
+      "line": 76,
+      "remove": 2,
+      "insert": [
+        "    public int Count\n",
+        "    {\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n"
+      ]
+    },
+    {
+      "line": 81,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public void Slot( int i, out long key, out long value )\n",
+        "    {\n",
+        "        Entry* e = _entries + ( uint ) (i + 1);\n"
+      ]
+    },
+    {
+      "line": 88,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryPeek( out long key, out long value )\n",
+        "    {\n",
+        "        if ( _count != 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 94,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 96,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 98,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 101,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public void Push( long key, long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 104,
+      "remove": 2,
+      "insert": [
+        "        if ( count == _capacity )\n",
+        "        {\n",
+        "            Grow( );\n"
+      ]
+    },
+    {
+      "line": 107,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 110,
+      "remove": 1,
+      "insert": [
+        "        nuint i = ( uint ) newCount;\n"
+      ]
+    },
+    {
+      "line": 112,
+      "remove": 13,
+      "insert": [
+        "        // Compare against the sentinel as well as ordinary parents.\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            nuint parent = i >> 1;\n",
+        "            Entry* entry = arr + parent;\n",
+        "            long parentKey = entry->Key;\n",
+        "            if ( key > parentKey || (key == parentKey && value >= entry->Value) )\n",
+        "            {\n",
+        "                break;\n"
+      ]
+    },
+    {
+      "line": 126,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "            arr[i] = *entry;\n",
+        "            i = parent;\n"
+      ]
+    },
+    {
+      "line": 130,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        arr[i] = new Entry( key, value );\n"
+      ]
+    },
+    {
+      "line": 134,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryPop( out long key, out long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 137,
+      "remove": 1,
+      "insert": [
+        "        if ( count == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 140,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 149,
+      "remove": 1,
+      "insert": [
+        "        if ( newCount == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 154,
+      "remove": 3,
+      "insert": [
+        "        long lastK = arr[( uint ) count].Key;\n",
+        "        long lastV = arr[( uint ) count].Value;\n",
+        "        nuint n = ( uint ) newCount;\n"
+      ]
+    },
+    {
+      "line": 163,
+      "remove": 1,
+      "insert": [
+        "        // In large heaps, also load the hole's great-grandchildren (8i, one cache line) while they exist,\n",
+        "        // so the miss three levels down overlaps with the work on this level.\n",
+        "        if ( n > PrefetchThreshold )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 166,
+      "remove": 1,
+      "insert": [
+        "            while ( i <= pfLimit )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 171,
+      "remove": 3,
+      "insert": [
+        "                nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "                if ( rk == lk )\n",
+        "                {\n",
+        "                    isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 175,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 179,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 182,
+      "remove": 1,
+      "insert": [
+        "        while ( left < n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 186,
+      "remove": 3,
+      "insert": [
+        "            nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "            if ( rk == lk )\n",
+        "            {\n",
+        "                isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 190,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 195,
+      "remove": 1,
+      "insert": [
+        "        // The hole has a single child, the last entry: move it up.\n",
+        "        if ( left == n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 201,
+      "remove": 1,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 205,
+      "remove": 2,
+      "insert": [
+        "            if ( lastK >= pk )\n",
+        "            {\n",
+        "                if ( lastK > pk )\n",
+        "                {\n",
+        "                    break;\n",
+        "                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 208,
+      "remove": 1,
+      "insert": [
+        "                if ( lastV >= pv )\n",
+        "                {\n",
+        "                    break;\n",
+        "                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 214,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 218,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 220,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 223,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryReplace( long key, long value, out long oldKey, out long oldValue )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 226,
+      "remove": 3,
+      "insert": [
+        "        if ( count == 0 )\n",
+        "        {\n",
+        "            if ( _capacity == 0 )\n",
+        "            {\n",
+        "                Grow( );\n"
+      ]
+    },
+    {
+      "line": 230,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 234,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 236,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 239,
+      "remove": 0,
+      "insert": [
+        "        // A new minimum takes the root's place. Otherwise the entry is sifted down: from a leaf\n",
+        "        // in cache-resident heaps (up to LeafReplaceMaxCount entries), from the root in larger ones.\n"
+      ]
+    },
+    {
+      "line": 242,
+      "remove": 1,
+      "insert": [
+        "        if ( key < oldKey || (key == oldKey && value <= oldValue) )\n",
+        "        {\n",
+        "            arr[1] = new Entry( key, value );\n",
+        "        }\n",
+        "        else if ( count <= LeafReplaceMaxCount )\n",
+        "        {\n",
+        "            ReplaceFromLeaf( arr, ( uint ) count, key, value );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            SiftDownRoot( arr, ( uint ) count, key, value );\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 246,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public void PushPop( long key, long value, out long outKey, out long outValue )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 249,
+      "remove": 1,
+      "insert": [
+        "        if ( count == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 252,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 255,
+      "remove": 0,
+      "insert": [
+        "        // An entry that is not larger than the root comes straight back out.\n"
+      ]
+    },
+    {
+      "line": 256,
+      "remove": 3,
+      "insert": [
+        "        long rootKey = arr[1].Key;\n",
+        "        if ( key <= rootKey )\n",
+        "        {\n",
+        "            if ( key < rootKey || value <= arr[1].Value )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 261,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 265,
+      "remove": 1,
+      "insert": [
+        "        outKey = rootKey;\n"
+      ]
+    },
+    {
+      "line": 267,
+      "remove": 1,
+      "insert": [
+        "        SiftDownRoot( arr, ( uint ) count, key, value );\n",
+        "    }\n",
+        "\n",
+        "    // In cache-resident heaps, descend using only the child comparison.\n",
+        "    // Insert the replacement by walking back up from the leaf.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ReplaceFromLeaf( Entry* arr, nuint n, long key, long value )\n",
+        "    {\n",
+        "        // Move the smaller child up until the hole reaches a leaf.\n",
+        "        nuint index = 1;\n",
+        "        nuint child = 2;\n",
+        "        while ( child < n )\n",
+        "        {\n",
+        "            Entry* children = arr + child;\n",
+        "            long leftKey = children[0].Key;\n",
+        "            long rightKey = children[1].Key;\n",
+        "            nuint right = Unsafe.BitCast<bool, byte>( rightKey < leftKey );\n",
+        "            if ( rightKey == leftKey )\n",
+        "            {\n",
+        "                right = Unsafe.BitCast<bool, byte>( children[1].Value < children[0].Value );\n",
+        "            }\n",
+        "\n",
+        "            arr[index] = children[right];\n",
+        "            index = child + right;\n",
+        "            child = index << 1;\n",
+        "        }\n",
+        "\n",
+        "        if ( child == n )\n",
+        "        {\n",
+        "            arr[index] = arr[n];\n",
+        "            index = n;\n",
+        "        }\n",
+        "\n",
+        "        // Walk back up to the slot of the new entry (the sentinel stops the walk at the root).\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            nuint parent = index >> 1;\n",
+        "            Entry* entry = arr + parent;\n",
+        "            long parentKey = entry->Key;\n",
+        "            if ( key > parentKey || (key == parentKey && value >= entry->Value) )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n",
+        "            arr[index] = *entry;\n",
+        "            index = parent;\n",
+        "        }\n",
+        "\n",
+        "        arr[index] = new Entry( key, value );\n"
+      ]
+    },
+    {
+      "line": 272,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void SiftDownRoot( Entry* arr, nuint n, long key, long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 277,
+      "remove": 1,
+      "insert": [
+        "        if ( n > PrefetchThreshold )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 280,
+      "remove": 1,
+      "insert": [
+        "            while ( i <= pfLimit )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 285,
+      "remove": 3,
+      "insert": [
+        "                nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "                if ( rk == lk )\n",
+        "                {\n",
+        "                    isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 289,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                long ck = Math.Min( lk, rk );\n"
+      ]
+    },
+    {
+      "line": 291,
+      "remove": 2,
+      "insert": [
+        "                if ( key <= ck )\n",
+        "                {\n",
+        "                    if ( key < ck || value <= cPtr->Value )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 296,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 299,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 304,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 307,
+      "remove": 1,
+      "insert": [
+        "        while ( left < n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 311,
+      "remove": 3,
+      "insert": [
+        "            nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "            if ( rk == lk )\n",
+        "            {\n",
+        "                isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 315,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            long ck = Math.Min( lk, rk );\n"
+      ]
+    },
+    {
+      "line": 317,
+      "remove": 2,
+      "insert": [
+        "            if ( key <= ck )\n",
+        "            {\n",
+        "                if ( key < ck || value <= cPtr->Value )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 321,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 324,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 330,
+      "remove": 1,
+      "insert": [
+        "        // A single child, the last entry, may still be smaller.\n",
+        "        if ( left == n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 333,
+      "remove": 1,
+      "insert": [
+        "            if ( ck < key || (ck == key && cPtr->Value < value) )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 344,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void Grow( )\n",
+        "    {\n",
+        "        // Quadruple small buffers and double large ones, up to int.MaxValue entries.\n"
+      ]
+    },
+    {
+      "line": 348,
+      "remove": 3,
+      "insert": [
+        "        if ( oldCap == 0 )\n",
+        "        {\n",
+        "            newBufLen = InitialBufferLength;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 352,
+      "remove": 1,
+      "insert": [
+        "            if ( oldBufLen < QuadGrowthLimit )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 354,
+      "remove": 1,
+      "insert": [
+        "            }\n",
+        "            else if ( oldBufLen <= (int.MaxValue >> 1) )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 356,
+      "remove": 1,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 361,
+      "remove": 2,
+      "insert": [
+        "        nuint newBytes = ( nuint ) newBufLen * ( nuint ) sizeof( Entry );\n",
+        "        Entry* next = ( Entry* ) NativeMemory.AlignedAlloc( newBytes, EntryAlignment );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 364,
+      "remove": 3,
+      "insert": [
+        "        if ( old != null )\n",
+        "        {\n",
+        "            // Copy the sentinel and all entries.\n",
+        "            nuint copyBytes = ( nuint ) (_count + 1) * ( nuint ) sizeof( Entry );\n",
+        "            Buffer.MemoryCopy( old, next, newBytes, copyBytes );\n"
+      ]
+    },
+    {
+      "line": 369,
+      "remove": 3,
+      "insert": [
+        "            NativeMemory.AlignedFree( old );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            // The first buffer: write the sentinel.\n",
+        "            next[0] = new Entry( long.MinValue, long.MinValue );\n"
+      ]
+    },
+    {
+      "line": 377,
+      "remove": 7,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void CopyRange( Entry* dst, long* kp, long* vp, nuint len )\n",
+        "    {\n",
+        "        while ( len >= 4 )\n",
+        "        {\n",
+        "            dst[0].Key = kp[0];\n",
+        "            dst[0].Value = vp[0];\n",
+        "            dst[1].Key = kp[1];\n",
+        "            dst[1].Value = vp[1];\n",
+        "            dst[2].Key = kp[2];\n",
+        "            dst[2].Value = vp[2];\n",
+        "            dst[3].Key = kp[3];\n",
+        "            dst[3].Value = vp[3];\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 389,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        while ( len > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 392,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 400,
+      "remove": 1,
+      "insert": [
+        "    private static void HeapifySmall( Entry* arr, nuint n )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 406,
+      "remove": 3,
+      "insert": [
+        "        // Nodes lo .. hi have only leaves below them: one compare-and-swap each.\n",
+        "        // When n is even, node hi has a single child, n.\n",
+        "        if ( (n & 1) == 0 )\n",
+        "        {\n",
+        "            SiftLeafParentSingle( arr, hi, n );\n",
+        "\n",
+        "            if ( hi > lo )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 410,
+      "remove": 2,
+      "insert": [
+        "                for ( nuint idx = hi; idx >= lo; idx-- )\n",
+        "                {\n",
+        "                    SiftLeafParentTwo( arr, idx );\n"
+      ]
+    },
+    {
+      "line": 414,
+      "remove": 3,
+      "insert": [
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            for ( nuint idx = hi; idx >= lo; idx-- )\n",
+        "            {\n",
+        "                SiftLeafParentTwo( arr, idx );\n"
+      ]
+    },
+    {
+      "line": 420,
+      "remove": 2,
+      "insert": [
+        "        // The nodes above them need a full sift-down.\n",
+        "        for ( nuint idx = quarter; idx >= 1; idx-- )\n",
+        "        {\n",
+        "            SiftDownBuild( arr, n, idx );\n"
+      ]
+    },
+    {
+      "line": 428,
+      "remove": 1,
+      "insert": [
+        "    private static void BuildSubtreeFused( Entry* arr, long* kBase, long* vBase, nuint n )\n",
+        "    {\n",
+        "        // Go down until each subtree rooted at level s (nodes s .. 2s - 1) has about n / s <= FusedSubtreeMaxCount entries.\n"
+      ]
+    },
+    {
+      "line": 430,
+      "remove": 1,
+      "insert": [
+        "        while ( (n / s) > FusedSubtreeMaxCount )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 438,
+      "remove": 1,
+      "insert": [
+        "        for ( nuint r = s; r < rEnd; r++ )\n",
+        "        {\n",
+        "            // Find the deepest level of subtree r.\n"
+      ]
+    },
+    {
+      "line": 440,
+      "remove": 1,
+      "insert": [
+        "            while ( (r << (maxD + 1)) <= n )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 445,
+      "remove": 1,
+      "insert": [
+        "            for ( int d = 0; d <= maxD; d++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 448,
+      "remove": 2,
+      "insert": [
+        "                if ( hi > n )\n",
+        "                {\n",
+        "                    hi = n;\n",
+        "                }\n",
+        "\n",
+        "                CopyRange( arr + lo, kBase + (lo - 1), vBase + (lo - 1), hi - lo + 1 );\n"
+      ]
+    },
+    {
+      "line": 453,
+      "remove": 1,
+      "insert": [
+        "            for ( int d = maxD - 1; d >= 0; d-- )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 456,
+      "remove": 2,
+      "insert": [
+        "                if ( hi > half )\n",
+        "                {\n",
+        "                    hi = half;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 459,
+      "remove": 4,
+      "insert": [
+        "                if ( lo > hi )\n",
+        "                {\n",
+        "                    continue;\n",
+        "                }\n",
+        "\n",
+        "                if ( d == maxD - 1 )\n",
+        "                {\n",
+        "                    // Parents of leaves only; when n is even, node half has a single child, n.\n",
+        "                    if ( nIsEven && hi == half )\n",
+        "                    {\n",
+        "                        SiftLeafParentSingle( arr, hi, n );\n",
+        "\n",
+        "                        if ( hi == lo )\n",
+        "                        {\n",
+        "                            continue;\n",
+        "                        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 465,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                    for ( nuint idx = hi; idx >= lo; idx-- )\n",
+        "                    {\n",
+        "                        SiftLeafParentTwo( arr, idx );\n"
+      ]
+    },
+    {
+      "line": 468,
+      "remove": 3,
+      "insert": [
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    for ( nuint idx = hi; idx >= lo; idx-- )\n",
+        "                    {\n",
+        "                        SiftDownBuild( arr, n, idx );\n"
+      ]
+    },
+    {
+      "line": 477,
+      "remove": 3,
+      "insert": [
+        "        CopyRange( arr + 1, kBase, vBase, s - 1 );\n",
+        "\n",
+        "        for ( nuint idx = s - 1; idx >= 1; idx-- )\n",
+        "        {\n",
+        "            SiftDownBuild( arr, n, idx );\n"
+      ]
+    },
+    {
+      "line": 483,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void SiftLeafParentSingle( Entry* arr, nuint idx, nuint child )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 489,
+      "remove": 1,
+      "insert": [
+        "        if ( ck < pk || (ck == pk && cPtr->Value < pPtr->Value) )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 496,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void SiftLeafParentTwo( Entry* arr, nuint idx )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 502,
+      "remove": 3,
+      "insert": [
+        "        nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "        if ( rk == lk )\n",
+        "        {\n",
+        "            isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 506,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        long ck = Math.Min( lk, rk );\n"
+      ]
+    },
+    {
+      "line": 509,
+      "remove": 1,
+      "insert": [
+        "        if ( pk < ck )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 511,
+      "remove": 1,
+      "insert": [
+        "        if ( pk == ck && pPtr->Value <= cPtr->Value )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 517,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void SiftDownBuild( Entry* arr, nuint n, nuint i )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 520,
+      "remove": 3,
+      "insert": [
+        "        if ( left >= n )\n",
+        "        {\n",
+        "            if ( left == n )\n",
+        "            {\n",
+        "                SiftLeafParentSingle( arr, i, n );\n"
+      ]
+    },
+    {
+      "line": 524,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 531,
+      "remove": 3,
+      "insert": [
+        "        nuint isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "        if ( rk == lk )\n",
+        "        {\n",
+        "            isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 535,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        long ck = Math.Min( lk, rk );\n"
+      ]
+    },
+    {
+      "line": 538,
+      "remove": 1,
+      "insert": [
+        "        if ( key < ck )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 541,
+      "remove": 1,
+      "insert": [
+        "        if ( key == ck && value <= cPtr->Value )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 543,
+      "remove": 0,
+      "insert": [
+        "        // Move the smaller child up; the hole it leaves travels down until (key, value) fits.\n"
+      ]
+    },
+    {
+      "line": 548,
+      "remove": 1,
+      "insert": [
+        "        while ( left < n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 552,
+      "remove": 3,
+      "insert": [
+        "            isRight = Unsafe.BitCast<bool, byte>( rk < lk );\n",
+        "            if ( rk == lk )\n",
+        "            {\n",
+        "                isRight = Unsafe.BitCast<bool, byte>( lPtr[1].Value < lPtr[0].Value );\n"
+      ]
+    },
+    {
+      "line": 556,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 558,
+      "remove": 2,
+      "insert": [
+        "            if ( key <= ck )\n",
+        "            {\n",
+        "                if ( key < ck || value <= cPtr->Value )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 562,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 565,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 571,
+      "remove": 1,
+      "insert": [
+        "        // A single child, the last entry, may still be smaller.\n",
+        "        if ( left == n )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 574,
+      "remove": 1,
+      "insert": [
+        "            if ( ck < key || (ck == key && cPtr->Value < value) )\n",
+        "            {\n"
+      ]
+    }
+  ]
+}

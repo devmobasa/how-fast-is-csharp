@@ -1,0 +1,569 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/dlist/solutions/gemini-4-neon_high/csharp/DList.cs",
+  "source_sha256": "e3343fb26417022d2b28c508e17063bbafdb63a401fb1101921988916c55062a",
+  "result_sha256": "c4de91ae50bd46f2831c5e64f6094f2735fdf8f0f4f381aa27b1d529e69da837",
+  "hunks": [
+    {
+      "line": 5,
+      "remove": 1,
+      "insert": [
+        "public sealed unsafe class DList\n",
+        "{\n"
+      ]
+    },
+    {
+      "line": 9,
+      "remove": 2,
+      "insert": [
+        "    [StructLayout( LayoutKind.Sequential )]\n",
+        "    private struct Node\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 15,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "    // Handles are offsets in eight-byte units, so both links fit in one word.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Node* NodeAt( Node* nodes, ulong handle )\n",
+        "        => ( Node* ) (( byte* ) nodes + (( nuint ) handle << 3));\n"
+      ]
+    },
+    {
+      "line": 22,
+      "remove": 2,
+      "insert": [
+        "    public DList( )\n",
+        "    {\n",
+        "        // Node 0 is the sentinel: its Next is the first node and its Prev is the last one.\n",
+        "        Node* nodes = ( Node* ) NativeMemory.Alloc( ( nuint ) InitialCapacity * ( nuint ) sizeof( Node ) );\n"
+      ]
+    },
+    {
+      "line": 27,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 34,
+      "remove": 1,
+      "insert": [
+        "    ~DList( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 36,
+      "remove": 1,
+      "insert": [
+        "        if ( nodes != null )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 38,
+      "remove": 1,
+      "insert": [
+        "            NativeMemory.Free( nodes );\n"
+      ]
+    },
+    {
+      "line": 42,
+      "remove": 2,
+      "insert": [
+        "    public int Count\n",
+        "    {\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n"
+      ]
+    },
+    {
+      "line": 47,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private uint AllocNode( )\n",
+        "    {\n",
+        "        // The free list holds handles, linked through Next.\n"
+      ]
+    },
+    {
+      "line": 50,
+      "remove": 2,
+      "insert": [
+        "        if ( idx != 0 )\n",
+        "        {\n",
+        "            _freeHead = NodeAt( _nodes, idx )->Next;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 54,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // _allocated counts 16-byte nodes, so a new node's handle is its index times two.\n"
+      ]
+    },
+    {
+      "line": 55,
+      "remove": 1,
+      "insert": [
+        "        if ( idx < _capacity )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 57,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            return idx << 1;\n"
+      ]
+    },
+    {
+      "line": 59,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return GrowAndAlloc( );\n"
+      ]
+    },
+    {
+      "line": 62,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private uint GrowAndAlloc( )\n",
+        "    {\n",
+        "        // If the shift overflows, fall back to the largest capacity, or fail when already there.\n"
+      ]
+    },
+    {
+      "line": 66,
+      "remove": 1,
+      "insert": [
+        "        if ( newCap <= oldCap )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 68,
+      "remove": 2,
+      "insert": [
+        "            if ( newCap <= oldCap )\n",
+        "            {\n",
+        "                throw new OutOfMemoryException( );\n"
+      ]
+    },
+    {
+      "line": 72,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        _nodes = ( Node* ) NativeMemory.Realloc( _nodes, ( nuint ) newCap * ( nuint ) sizeof( Node ) );\n"
+      ]
+    },
+    {
+      "line": 74,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 76,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return idx << 1;\n"
+      ]
+    },
+    {
+      "line": 79,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong PushFront( long value )\n",
+        "    {\n",
+        "        // AllocNode can move the array, so _nodes is read after it.\n",
+        "        uint idx = AllocNode( );\n"
+      ]
+    },
+    {
+      "line": 83,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 84,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, first )->Prev = idx;\n"
+      ]
+    },
+    {
+      "line": 86,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, idx );\n"
+      ]
+    },
+    {
+      "line": 91,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 94,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong PushBack( long value )\n",
+        "    {\n",
+        "        uint idx = AllocNode( );\n"
+      ]
+    },
+    {
+      "line": 98,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 99,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, last )->Next = idx;\n"
+      ]
+    },
+    {
+      "line": 101,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, idx );\n"
+      ]
+    },
+    {
+      "line": 106,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 109,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong InsertBefore( ulong node, long value )\n",
+        "    {\n",
+        "        uint idx = AllocNode( );\n"
+      ]
+    },
+    {
+      "line": 113,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* target = NodeAt( nodes, node );\n"
+      ]
+    },
+    {
+      "line": 115,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, prev )->Next = idx;\n"
+      ]
+    },
+    {
+      "line": 117,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, idx );\n",
+        "        p->Next = ( uint ) node;\n"
+      ]
+    },
+    {
+      "line": 122,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 125,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong InsertAfter( ulong node, long value )\n",
+        "    {\n",
+        "        uint idx = AllocNode( );\n"
+      ]
+    },
+    {
+      "line": 129,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* target = NodeAt( nodes, node );\n"
+      ]
+    },
+    {
+      "line": 131,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, next )->Prev = idx;\n"
+      ]
+    },
+    {
+      "line": 133,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, idx );\n"
+      ]
+    },
+    {
+      "line": 135,
+      "remove": 1,
+      "insert": [
+        "        p->Prev = ( uint ) node;\n"
+      ]
+    },
+    {
+      "line": 138,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 141,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public long Remove( ulong node )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 144,
+      "remove": 1,
+      "insert": [
+        "        Node* p = NodeAt( nodes, node );\n"
+      ]
+    },
+    {
+      "line": 148,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        NodeAt( nodes, prev )->Next = next;\n",
+        "        NodeAt( nodes, next )->Prev = prev;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 151,
+      "remove": 1,
+      "insert": [
+        "        _freeHead = ( uint ) node;\n"
+      ]
+    },
+    {
+      "line": 153,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 156,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryPopFront( out long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 160,
+      "remove": 1,
+      "insert": [
+        "        if ( first == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 162,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 164,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, first );\n"
+      ]
+    },
+    {
+      "line": 168,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, next )->Prev = 0;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 172,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 175,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryPopBack( out long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 179,
+      "remove": 1,
+      "insert": [
+        "        if ( last == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 181,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 183,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, last );\n"
+      ]
+    },
+    {
+      "line": 187,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, prev )->Next = 0;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 191,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 194,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public void MoveToFront( ulong node )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 198,
+      "remove": 1,
+      "insert": [
+        "        if ( node == first )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 201,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        Node* p = NodeAt( nodes, node );\n"
+      ]
+    },
+    {
+      "line": 204,
+      "remove": 3,
+      "insert": [
+        "        NodeAt( nodes, prev )->Next = next;\n",
+        "        NodeAt( nodes, next )->Prev = prev;\n",
+        "\n",
+        "        uint n = ( uint ) node;\n"
+      ]
+    },
+    {
+      "line": 209,
+      "remove": 1,
+      "insert": [
+        "        NodeAt( nodes, first )->Prev = n;\n"
+      ]
+    },
+    {
+      "line": 213,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong Front( ) => _nodes[0].Next;\n"
+      ]
+    },
+    {
+      "line": 216,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong Back( ) => _nodes[0].Prev;\n"
+      ]
+    },
+    {
+      "line": 219,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong Next( ulong node ) => NodeAt( _nodes, node )->Next;\n"
+      ]
+    },
+    {
+      "line": 222,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public ulong Prev( ulong node ) => NodeAt( _nodes, node )->Prev;\n"
+      ]
+    },
+    {
+      "line": 225,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public long Get( ulong node ) => NodeAt( _nodes, node )->Value;\n"
+      ]
+    }
+  ]
+}

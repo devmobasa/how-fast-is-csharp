@@ -1,0 +1,29 @@
+{
+ "btree": {
+  "summary": "Keys line up in memory, so the CPU can compare eight keys in one step."
+ },
+ "dlist": {
+  "summary": "Each link is stored as a scaled offset, so getting from a link to its item takes one simple step."
+ },
+ "hashmap": {
+  "summary": "The key 0 is kept on its own, outside the table, so an empty slot always ends a search. A lookup reads that key directly and wraps around the table with a bit mask, so its loop never calls other code."
+ },
+ "heap": {
+  "summary": "Adding an item makes one comparison per level. In small heaps, replacing the top item first walks down by the smaller child, then moves the new item back up."
+ },
+ "radix": {
+  "summary": "A leaf that only holds a value now takes 8 bytes instead of a full node, so the tree is half the size and a parent can tell a child is a leaf without loading it. All nodes sit in one block of memory, a node’s child keys are searched with one vector compare, and prefix scans load upcoming nodes early. Labels are compared 8 bytes at a time."
+ },
+ "rbtree": {
+  "summary": "Nodes are 16 bytes instead of 32, and each link also holds the child's color, so more of the tree fits in the CPU cache and rebalancing reads fewer nodes. Lookups and deletes pick left or right without a branch the CPU could guess wrong. Nodes are packed so that new nodes do not compete for the same spot in the CPU's fastest cache."
+ },
+ "rtree": {
+  "summary": "Each coordinate gets its own array, so the CPU checks all 16 boxes of a node in one step. Choosing where to insert and splitting full nodes no longer use branches the CPU could guess wrong, child ids sit inside their node, and searches have no calls inside their loop."
+ },
+ "skiplist": {
+  "summary": "Fewer nodes reach the upper levels (1 in 4 instead of 1 in 2), so each node holds fewer links."
+ },
+ "unionfind": {
+  "summary": "Finding a parent no longer needs a branch. Union and connected checks follow long paths in place instead of calling a separate method, so the test loops keep their values in CPU registers."
+ }
+}

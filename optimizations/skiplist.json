@@ -1,0 +1,902 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/skiplist/solutions/gemini-4-neon_high/csharp/SkipList.cs",
+  "source_sha256": "22df15af8091ef1e22006ad6d2f9a4b416865db274af6b7933f4a78f6d31526e",
+  "result_sha256": "68693cdfaa1340dc2b1180f873ab6530945adec0216f35499bb3c8b18c2584ce",
+  "hunks": [
+    {
+      "line": 6,
+      "remove": 3,
+      "insert": [
+        "public sealed unsafe class SkipList\n",
+        "{\n",
+        "    private const int MaxLevel = 16;\n",
+        "    private const int PoolCount = 12;\n",
+        "    private const uint MaxBlockLines = 128u; // a pool block holds at most 128 cache lines (16 KB)\n"
+      ]
+    },
+    {
+      "line": 14,
+      "remove": 2,
+      "insert": [
+        "    private const uint HeadUnits = 32u;\n",
+        "    private const uint InitialCapacityUnits = 64u; // 512 bytes\n",
+        "    private const int ArenaAlignment = 128; // one cache line\n"
+      ]
+    },
+    {
+      "line": 23,
+      "remove": 1,
+      "insert": [
+        "    private const int ValueOffset = 8;\n",
+        "    private const int NextOffset = 16;\n",
+        "\n",
+        "    // Allocation state of one height pool. All positions are arena offsets in 8-byte units.\n",
+        "    private struct PoolState\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 32,
+      "remove": 2,
+      "insert": [
+        "    [InlineArray( PoolCount )]\n",
+        "    private struct PoolArray\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 45,
+      "remove": 5,
+      "insert": [
+        "    public SkipList( )\n",
+        "    {\n",
+        "        _arena = ( byte* ) NativeMemory.AlignedAlloc( ( nuint ) InitialCapacityUnits << 3, ArenaAlignment );\n",
+        "        NativeMemory.Clear( _arena, ( nuint ) HeadUnits << 3 );\n",
+        "        _arenaUsed = HeadUnits;\n",
+        "        _arenaCap = InitialCapacityUnits;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 55,
+      "remove": 1,
+      "insert": [
+        "    ~SkipList( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 57,
+      "remove": 1,
+      "insert": [
+        "        if ( a != null )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 59,
+      "remove": 1,
+      "insert": [
+        "            NativeMemory.AlignedFree( a );\n"
+      ]
+    },
+    {
+      "line": 65,
+      "remove": 1,
+      "insert": [
+        "    public int Height( ) => _height;\n"
+      ]
+    },
+    {
+      "line": 67,
+      "remove": 2,
+      "insert": [
+        "    public int LevelCount( int level )\n",
+        "    {\n",
+        "        if ( ( uint ) level >= ( uint ) _height )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 70,
+      "remove": 2,
+      "insert": [
+        "        nuint lvlOff = ( nuint ) (NextOffset + (level << 2));\n",
+        "        uint node = *( uint* ) (arena + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 73,
+      "remove": 1,
+      "insert": [
+        "        while ( node != 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 75,
+      "remove": 1,
+      "insert": [
+        "            node = *( uint* ) (arena + (( nuint ) node << 3) + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 77,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 80,
+      "remove": 1,
+      "insert": [
+        "    public bool TryGet( long key, out long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 82,
+      "remove": 1,
+      "insert": [
+        "        if ( lvl < 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 84,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 86,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // Walk down from the top level. stop is the first node >= key seen on a higher level:\n",
+        "        // lower levels cannot pass it, so each level ends there without loading its key again.\n"
+      ]
+    },
+    {
+      "line": 89,
+      "remove": 7,
+      "insert": [
+        "        nuint lvlOff = ( nuint ) (NextOffset + (lvl << 2));\n",
+        "        do\n",
+        "        {\n",
+        "            uint next = *( uint* ) (currPtr + lvlOff);\n",
+        "            while ( next != stop )\n",
+        "            {\n",
+        "                byte* nextPtr = arena + (( nuint ) next << 3);\n",
+        "                long nk = *( long* ) nextPtr;\n",
+        "                if ( nk < key )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 97,
+      "remove": 1,
+      "insert": [
+        "                    next = *( uint* ) (nextPtr + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 100,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                if ( nk == key )\n",
+        "                {\n",
+        "                    value = *( long* ) (nextPtr + ValueOffset);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 104,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 107,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 108,
+      "remove": 1,
+      "insert": [
+        "        } while ( lvlOff >= NextOffset );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 110,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 114,
+      "remove": 2,
+      "insert": [
+        "    public bool Insert( long key, long value )\n",
+        "    {\n",
+        "        // find the last node before key on each level, or update the value if key is present\n",
+        "        uint* update = stackalloc uint[MaxLevel];\n"
+      ]
+    },
+    {
+      "line": 119,
+      "remove": 1,
+      "insert": [
+        "        if ( height > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 123,
+      "remove": 7,
+      "insert": [
+        "            nuint lvlOff = ( nuint ) (NextOffset + (lvl << 2));\n",
+        "            do\n",
+        "            {\n",
+        "                uint next = *( uint* ) (currPtr + lvlOff);\n",
+        "                while ( next != stop )\n",
+        "                {\n",
+        "                    byte* nextPtr = arena + (( nuint ) next << 3);\n",
+        "                    long nk = *( long* ) nextPtr;\n",
+        "                    if ( nk < key )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 132,
+      "remove": 1,
+      "insert": [
+        "                        next = *( uint* ) (nextPtr + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 135,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                    if ( nk == key )\n",
+        "                    {\n",
+        "                        *( long* ) (nextPtr + ValueOffset) = value;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 139,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 142,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 145,
+      "remove": 1,
+      "insert": [
+        "            } while ( lvl >= 0 );\n"
+      ]
+    },
+    {
+      "line": 148,
+      "remove": 3,
+      "insert": [
+        "        // pick the height; levels above the current height start at HEAD\n",
+        "        int newHeight = RandomHeight( );\n",
+        "        if ( newHeight > height )\n",
+        "        {\n",
+        "            for ( int i = height; i < newHeight; i++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 153,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 156,
+      "remove": 1,
+      "insert": [
+        "        // allocate and fill the node\n",
+        "        uint newNode = AllocNode( newHeight );\n"
+      ]
+    },
+    {
+      "line": 158,
+      "remove": 3,
+      "insert": [
+        "        byte* newPtr = arena + (( nuint ) newNode << 3);\n",
+        "        *( long* ) newPtr = key;\n",
+        "        *( long* ) (newPtr + ValueOffset) = value;\n"
+      ]
+    },
+    {
+      "line": 162,
+      "remove": 2,
+      "insert": [
+        "        // link it in after update[i] on each of its levels\n",
+        "        uint* newNext = ( uint* ) (newPtr + NextOffset);\n",
+        "        uint* p0 = ( uint* ) (arena + (( nuint ) update[0] << 3) + NextOffset);\n"
+      ]
+    },
+    {
+      "line": 166,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( newHeight > 1 )\n",
+        "        {\n",
+        "            for ( int i = 1; i < newHeight; i++ )\n",
+        "            {\n",
+        "                uint* prevNext = ( uint* ) (arena + (( nuint ) update[i] << 3) + NextOffset + (( nuint ) i << 2));\n"
+      ]
+    },
+    {
+      "line": 175,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 179,
+      "remove": 1,
+      "insert": [
+        "    public bool Remove( long key )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 181,
+      "remove": 1,
+      "insert": [
+        "        if ( height == 0 )\n",
+        "        {\n",
+        "            return false;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 183,
+      "remove": 1,
+      "insert": [
+        "        // find the last node before key on each level\n",
+        "        uint* update = stackalloc uint[MaxLevel];\n"
+      ]
+    },
+    {
+      "line": 189,
+      "remove": 7,
+      "insert": [
+        "        nuint lvlOff = ( nuint ) (NextOffset + (lvl << 2));\n",
+        "        do\n",
+        "        {\n",
+        "            uint next = *( uint* ) (currPtr + lvlOff);\n",
+        "            while ( next != stop )\n",
+        "            {\n",
+        "                byte* nextPtr = arena + (( nuint ) next << 3);\n",
+        "                long nk = *( long* ) nextPtr;\n",
+        "                if ( nk < key )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 198,
+      "remove": 1,
+      "insert": [
+        "                    next = *( uint* ) (nextPtr + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 201,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 204,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 207,
+      "remove": 1,
+      "insert": [
+        "        } while ( lvl >= 0 );\n"
+      ]
+    },
+    {
+      "line": 209,
+      "remove": 3,
+      "insert": [
+        "        // stop is now the first node >= key, or NIL\n",
+        "        if ( stop == 0 )\n",
+        "        {\n",
+        "            return false;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 213,
+      "remove": 2,
+      "insert": [
+        "        byte* targetPtr = arena + (( nuint ) stop << 3);\n",
+        "        if ( *( long* ) targetPtr != key )\n",
+        "        {\n",
+        "            return false;\n",
+        "        }\n",
+        "\n",
+        "        // Unlink the node level by level. Its height ends at the first level\n",
+        "        // where the node before it does not link to it.\n",
+        "        uint* targetNext = ( uint* ) (targetPtr + NextOffset);\n",
+        "        *( uint* ) (arena + (( nuint ) update[0] << 3) + NextOffset) = targetNext[0];\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 216,
+      "remove": 4,
+      "insert": [
+        "        while ( nodeHeight < height )\n",
+        "        {\n",
+        "            nuint off = ( nuint ) (NextOffset + (nodeHeight << 2));\n",
+        "            uint* prevNext = ( uint* ) (arena + (( nuint ) update[nodeHeight] << 3) + off);\n",
+        "            if ( *prevNext != stop )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 224,
+      "remove": 3,
+      "insert": [
+        "        // if the node reached the top level, drop the levels it leaves empty\n",
+        "        if ( nodeHeight == height )\n",
+        "        {\n",
+        "            uint* headNext = ( uint* ) (arena + NextOffset);\n",
+        "            while ( height > 0 && headNext[height - 1] == 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 229,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 232,
+      "remove": 1,
+      "insert": [
+        "        FreeNode( stop, nodeHeight );\n"
+      ]
+    },
+    {
+      "line": 234,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 237,
+      "remove": 2,
+      "insert": [
+        "    public int Range( long lo, long hi, long[] outKeys, long[] outVals, int limit )\n",
+        "    {\n",
+        "        if ( limit <= 0 || lo > hi )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 240,
+      "remove": 1,
+      "insert": [
+        "        if ( height == 0 )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 242,
+      "remove": 0,
+      "insert": [
+        "        // find the first node >= lo\n"
+      ]
+    },
+    {
+      "line": 245,
+      "remove": 7,
+      "insert": [
+        "        nuint lvlOff = ( nuint ) (NextOffset + ((height - 1) << 2));\n",
+        "        do\n",
+        "        {\n",
+        "            uint next = *( uint* ) (currPtr + lvlOff);\n",
+        "            while ( next != stop )\n",
+        "            {\n",
+        "                byte* nextPtr = arena + (( nuint ) next << 3);\n",
+        "                long nk = *( long* ) nextPtr;\n",
+        "                if ( nk < lo )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 253,
+      "remove": 1,
+      "insert": [
+        "                    next = *( uint* ) (nextPtr + lvlOff);\n"
+      ]
+    },
+    {
+      "line": 256,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                if ( nk == lo )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 260,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 263,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 264,
+      "remove": 1,
+      "insert": [
+        "        } while ( lvlOff >= NextOffset );\n"
+      ]
+    },
+    {
+      "line": 267,
+      "remove": 3,
+      "insert": [
+        "        if ( stop == 0 )\n",
+        "        {\n",
+        "            return 0;\n"
+      ]
+    },
+    {
+      "line": 272,
+      "remove": 2,
+      "insert": [
+        "        // Checked once here, so the copy loop below writes without bounds checks.\n",
+        "        if ( ( uint ) limit > ( uint ) outKeys.Length || ( uint ) limit > ( uint ) outVals.Length )\n",
+        "        {\n",
+        "            ThrowOutOfRange( );\n",
+        "        }\n",
+        "\n",
+        "        // copy along level 0 until a key passes hi or limit is reached\n",
+        "        ref long kBase = ref MemoryMarshal.GetArrayDataReference( outKeys );\n",
+        "        ref long vBase = ref MemoryMarshal.GetArrayDataReference( outVals );\n"
+      ]
+    },
+    {
+      "line": 276,
+      "remove": 8,
+      "insert": [
+        "        do\n",
+        "        {\n",
+        "            byte* nodePtr = arena + (( nuint ) node << 3);\n",
+        "            long k = *( long* ) nodePtr;\n",
+        "            if ( k > hi )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n",
+        "            uint nextNode = *( uint* ) (nodePtr + NextOffset);\n",
+        "            long v = *( long* ) (nodePtr + ValueOffset);\n",
+        "            Unsafe.Add( ref kBase, written ) = k;\n",
+        "            Unsafe.Add( ref vBase, written ) = v;\n"
+      ]
+    },
+    {
+      "line": 286,
+      "remove": 1,
+      "insert": [
+        "        } while ( node != 0 && written < limit );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 290,
+      "remove": 4,
+      "insert": [
+        "    // Wyrand PRNG -> geometric(p = 1/4) height in [1, MaxLevel].\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int RandomHeight( )\n",
+        "    {\n",
+        "        unchecked\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 295,
+      "remove": 1,
+      "insert": [
+        "            ulong hi = Math.BigMul( s, s ^ 0xE7037ED1A0B428DBUL, out ulong lo );\n"
+      ]
+    },
+    {
+      "line": 297,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            // Each pair of leading zero bits adds a level; the forced bit caps the height at MaxLevel.\n",
+        "            return (BitOperations.LeadingZeroCount( r | (1UL << (64 - 2 * MaxLevel)) ) >> 1) + 1;\n"
+      ]
+    },
+    {
+      "line": 315,
+      "remove": 6,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int HeightToPool( int h )\n",
+        "    {\n",
+        "        if ( h <= 8 )\n",
+        "        {\n",
+        "            return h - 1;\n",
+        "        }\n",
+        "\n",
+        "        if ( h <= 10 )\n",
+        "        {\n",
+        "            return 8;\n",
+        "        }\n",
+        "\n",
+        "        if ( h <= 12 )\n",
+        "        {\n",
+        "            return 9;\n",
+        "        }\n",
+        "\n",
+        "        if ( h <= 28 )\n",
+        "        {\n",
+        "            return 10;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 324,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint PoolSlotUnits( int pool )\n",
+        "    {\n",
+        "        if ( pool < 6 )\n",
+        "        {\n",
+        "            return ( uint ) ((pool >> 1) + 3);\n",
+        "        }\n",
+        "\n",
+        "        if ( pool < 10 )\n",
+        "        {\n",
+        "            return 8u;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 331,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private uint AllocNode( int height )\n",
+        "    {\n",
+        "        int pool = HeightToPool( height );\n",
+        "        ref PoolState p = ref Unsafe.Add( ref Unsafe.As<PoolArray, PoolState>( ref _pools ), pool );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 336,
+      "remove": 2,
+      "insert": [
+        "        if ( idx != 0 )\n",
+        "        {\n",
+        "            p.FreeHead = *( uint* ) (_arena + (( nuint ) idx << 3));\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 340,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 341,
+      "remove": 2,
+      "insert": [
+        "        if ( idx < p.LineEnd )\n",
+        "        {\n",
+        "            p.LineCur = idx + PoolSlotUnits( pool );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 345,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return AllocSlow( pool );\n"
+      ]
+    },
+    {
+      "line": 348,
+      "remove": 5,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeNode( uint idx, int height )\n",
+        "    {\n",
+        "        int pool = HeightToPool( height );\n",
+        "        ref PoolState p = ref Unsafe.Add( ref Unsafe.As<PoolArray, PoolState>( ref _pools ), pool );\n",
+        "\n",
+        "        // the free list link is kept in the first word of the freed node\n",
+        "        *( uint* ) (_arena + (( nuint ) idx << 3)) = p.FreeHead;\n"
+      ]
+    },
+    {
+      "line": 356,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private uint AllocSlow( int pool )\n",
+        "    {\n",
+        "        ref PoolState p = ref Unsafe.Add( ref Unsafe.As<PoolArray, PoolState>( ref _pools ), pool );\n",
+        "        uint slotUnits = PoolSlotUnits( pool );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 361,
+      "remove": 1,
+      "insert": [
+        "        if ( lineStart >= p.BlockEnd )\n",
+        "        {\n",
+        "            // The block is used up: take a new one from the end of the arena. The first block is one\n",
+        "            // line (two for pool 11, whose nodes span two lines), and each next one is four times larger.\n"
+      ]
+    },
+    {
+      "line": 363,
+      "remove": 1,
+      "insert": [
+        "            if ( lines == 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 366,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 367,
+      "remove": 1,
+      "insert": [
+        "            p.BlockLines = nextLines <= MaxBlockLines ? nextLines : MaxBlockLines;\n"
+      ]
+    },
+    {
+      "line": 372,
+      "remove": 2,
+      "insert": [
+        "            if ( needed > _arenaCap )\n",
+        "            {\n",
+        "                GrowArena( needed );\n"
+      ]
+    },
+    {
+      "line": 375,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 379,
+      "remove": 1,
+      "insert": [
+        "            // Slots of 4, 8, 16 or 32 units fill each line exactly, so the whole block is one run of slots.\n",
+        "            if ( slotUnits != 3u && slotUnits != 5u )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 383,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 391,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 394,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowArena( uint minUnits )\n",
+        "    {\n",
+        "        // Double until large enough; if doubling overflows, take exactly minUnits.\n"
+      ]
+    },
+    {
+      "line": 397,
+      "remove": 1,
+      "insert": [
+        "        while ( newCap < minUnits )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 401,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        _arena = ( byte* ) NativeMemory.AlignedRealloc( _arena, ( nuint ) newCap << 3, ArenaAlignment );\n"
+      ]
+    },
+    {
+      "line": 405,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private static void ThrowOutOfRange( )\n",
+        "    {\n",
+        "        throw new ArgumentOutOfRangeException( \"limit\" );\n"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2568 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/rtree/solutions/gemini-4-neon_high/csharp/RTree.cs",
+  "source_sha256": "500c5560156751e9ce76fa965a3a6e2c12ea25a035dfddd7c5d6d988da3ac7c0",
+  "result_sha256": "0816d8cce22989149b6b2cf251311a96bf3607e352c36a6feebf392847c75c40",
+  "hunks": [
+    {
+      "line": 1,
+      "remove": 0,
+      "insert": [
+        "// Based on the generated C# R-tree entry from the Gemini 4 Neon benchmark.\n",
+        "// https://ben-chmarks.com/benchmarks/rtree/solutions/gemini-4-neon_high/csharp/RTree.cs\n"
+      ]
+    },
+    {
+      "line": 2,
+      "remove": 0,
+      "insert": [
+        "using System.Diagnostics;\n"
+      ]
+    },
+    {
+      "line": 5,
+      "remove": 0,
+      "insert": [
+        "using System.Runtime.Intrinsics;\n",
+        "using System.Runtime.Intrinsics.X86;\n"
+      ]
+    },
+    {
+      "line": 6,
+      "remove": 0,
+      "insert": [
+        "// Node scans use one 512-bit vector per coordinate column (16 slots) and mask the result with\n",
+        "// the node's count, so no branch depends on the count, and the insert path (ChooseSubtree,\n",
+        "// ExpandSlot, SplitNode) has no data-dependent branches: on random data those mispredicted\n",
+        "// dozens of times per insert. Written for AVX-512: Vector512 is portable but emulated (slow)\n",
+        "// without it; the x86-only instructions are guarded.\n"
+      ]
+    },
+    {
+      "line": 7,
+      "remove": 1,
+      "insert": [
+        "public sealed unsafe class RTree\n",
+        "{\n"
+      ]
+    },
+    {
+      "line": 10,
+      "remove": 1,
+      "insert": [
+        "    // Levels are packed into 4 bits (Search's stack, Nearest's queue keys). A tree of 2^27\n",
+        "    // nodes (MaxNodes) is at most about 12 levels high, so 16 is never reached.\n",
+        "    private const int MaxHeight = 16;\n",
+        "    private const int LevelBits = 4;\n",
+        "    // Node ids are packed into 27 bits in Search's stack.\n",
+        "    private const int MaxNodes = 1 << 27;\n",
+        "    private const int NodeIdBits = 27;\n",
+        "    // Entries on the depth-first stacks of Search, SearchPoint and NearestExact: at most\n",
+        "    // 1 + 15 * (MaxHeight - 1) < 256.\n",
+        "    private const int SearchStackCap = 256;\n"
+      ]
+    },
+    {
+      "line": 12,
+      "remove": 7,
+      "insert": [
+        "    // Each node stores four contiguous coordinate arrays of M entries. Unused slots hold an\n",
+        "    // empty sentinel box, but scans do not rely on it: a very wide or inverted query (or a\n",
+        "    // coordinate outside [0, 2^22)) can match it, and an unused slot's id is stale, so every\n",
+        "    // scan masks its slots with the node's count (UsedSlots, UsedLanes).\n"
+      ]
+    },
+    {
+      "line": 21,
+      "remove": 0,
+      "insert": [
+        "    private const int X1Offset = M;\n",
+        "    private const int Y0Offset = 2 * M;\n",
+        "    private const int Y1Offset = 3 * M;\n"
+      ]
+    },
+    {
+      "line": 22,
+      "remove": 11,
+      "insert": [
+        "    // Node ids index the node pool and the count pool. A node is 320 bytes: its four\n",
+        "    // coordinate columns (one 64-byte line each) followed by its 16 entry ids or child nodes,\n",
+        "    // so a node's ids are next to its boxes rather than in a separate array.\n",
+        "    private const int NodeInts = 5 * M;\n",
+        "    private const int IdsOffset = 4 * M;\n",
+        "    private const int InitialPoolCap = 16;\n",
+        "    // The native buffers are aligned to 64 bytes: one cache line, one Vector512.\n",
+        "    private const int BufferAlignment = 64;\n",
+        "    private int* _nodes;\n"
+      ]
+    },
+    {
+      "line": 37,
+      "remove": 0,
+      "insert": [
+        "    private int _freeCount;\n"
+      ]
+    },
+    {
+      "line": 43,
+      "remove": 0,
+      "insert": [
+        "    // Whether an inverted rectangle (x0 > x1 or y0 > y1) was inserted since the tree was last\n",
+        "    // empty. Otherwise the root's boxes bound every coordinate in the tree (see Nearest).\n",
+        "    private bool _hasInverted;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 44,
+      "remove": 0,
+      "insert": [
+        "    // Up to StackResultCap results are kept on the stack instead.\n",
+        "    private const int InitialPqCap = 256;\n",
+        "    private const int InitialResCap = 64;\n",
+        "    private const int StackResultCap = 32;\n"
+      ]
+    },
+    {
+      "line": 51,
+      "remove": 1,
+      "insert": [
+        "    public RTree( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 56,
+      "remove": 8,
+      "insert": [
+        "    ~RTree( )\n",
+        "    {\n",
+        "        if ( _nodes != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _nodes );\n",
+        "            _nodes = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _counts != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _counts );\n",
+        "            _counts = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _pqKey != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _pqKey );\n",
+        "            _pqKey = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _pqNode != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _pqNode );\n",
+        "            _pqNode = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _resDist != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _resDist );\n",
+        "            _resDist = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _resId != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _resId );\n",
+        "            _resId = null;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 67,
+      "remove": 2,
+      "insert": [
+        "    public int Height( ) => _height;\n",
+        "    public int NodeCount( ) => _nodeCount;\n"
+      ]
+    },
+    {
+      "line": 72,
+      "remove": 6,
+      "insert": [
+        "    // Grows the pool so that at least needed nodes are free (unused or on the free list).\n",
+        "    private void GrowPool( int needed )\n",
+        "    {\n",
+        "        long required = ( long ) _poolUsed - _freeCount + needed;\n",
+        "        if ( required > MaxNodes )\n",
+        "        {\n",
+        "            throw new InvalidOperationException( \"The R-tree cannot hold more than 2^27 nodes.\" );\n",
+        "        }\n",
+        "\n",
+        "        long newCap = _poolCap == 0 ? InitialPoolCap : 2L * _poolCap;\n",
+        "        while ( newCap < required )\n",
+        "        {\n",
+        "            newCap *= 2;\n",
+        "        }\n",
+        "\n",
+        "        if ( newCap > MaxNodes )\n",
+        "        {\n",
+        "            newCap = MaxNodes;\n",
+        "        }\n",
+        "\n",
+        "        _nodes = ( int* ) NativeMemory.AlignedRealloc( _nodes, checked(( nuint ) (( ulong ) newCap * NodeInts * sizeof( int ))), BufferAlignment );\n",
+        "        _counts = ( byte* ) NativeMemory.AlignedRealloc( _counts, ( nuint ) newCap, BufferAlignment );\n",
+        "        _poolCap = ( int ) newCap;\n"
+      ]
+    },
+    {
+      "line": 80,
+      "remove": 2,
+      "insert": [
+        "    // Makes sure that needed nodes can be allocated without growing the pool. Inserts and\n",
+        "    // removes reserve what they may allocate before their first change, so that reaching\n",
+        "    // MaxNodes throws without corrupting the tree or losing entries.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void ReserveNodes( int needed )\n",
+        "    {\n",
+        "        if ( _poolCap - _poolUsed + _freeCount < needed )\n",
+        "        {\n",
+        "            GrowPool( needed );\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    // The coordinate columns (x0, x1, y0, y1 at offsets 0, X1Offset, Y0Offset, Y1Offset) and\n",
+        "    // the ids of a node.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int* Rects( int node ) => _nodes + ( nint ) node * NodeInts;\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int* Ids( int node ) => _nodes + ( nint ) node * NodeInts + IdsOffset;\n",
+        "\n",
+        "    // mask restricted to the used slots of a node (the first count slots).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint UsedSlots( uint mask, int count ) =>\n",
+        "        Bmi2.IsSupported ? Bmi2.ZeroHighBits( mask, ( uint ) count ) : mask & ((1u << count) - 1);\n",
+        "\n",
+        "    // The used slots of a node, as vector lanes (all ones).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private Vector512<int> UsedLanes( int node ) =>\n",
+        "        Vector512.LessThan( Vector512<int>.Indices, Vector512.Create( ( int ) _counts[node] ) );\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int AllocNode( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 83,
+      "remove": 1,
+      "insert": [
+        "        if ( _freeHead >= 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 85,
+      "remove": 3,
+      "insert": [
+        "            _freeHead = Ids( idx )[0];\n",
+        "            _freeCount--;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            if ( _poolUsed == _poolCap )\n",
+        "            {\n",
+        "                GrowPool( 1 );\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 90,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 91,
+      "remove": 1,
+      "insert": [
+        "        InitNodeSentinels( idx );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 95,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeNode( int idx )\n",
+        "    {\n",
+        "        Ids( idx )[0] = _freeHead;\n"
+      ]
+    },
+    {
+      "line": 99,
+      "remove": 0,
+      "insert": [
+        "        _freeCount++;\n"
+      ]
+    },
+    {
+      "line": 102,
+      "remove": 32,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void InitNodeSentinels( int idx )\n",
+        "    {\n",
+        "        int* p = Rects( idx );\n",
+        "        new Span<int>( p, M ).Fill( SentinelLo );\n",
+        "        new Span<int>( p + X1Offset, M ).Fill( SentinelHi );\n",
+        "        new Span<int>( p + Y0Offset, M ).Fill( SentinelLo );\n",
+        "        new Span<int>( p + Y1Offset, M ).Fill( SentinelHi );\n"
+      ]
+    },
+    {
+      "line": 137,
+      "remove": 6,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void WriteSlot( int node, int slot, int x0, int y0, int x1, int y1, int data )\n",
+        "    {\n",
+        "        int* p = Rects( node ) + slot;\n"
+      ]
+    },
+    {
+      "line": 144,
+      "remove": 4,
+      "insert": [
+        "        p[X1Offset] = x1;\n",
+        "        p[Y0Offset] = y0;\n",
+        "        p[Y1Offset] = y1;\n",
+        "        Ids( node )[slot] = data;\n"
+      ]
+    },
+    {
+      "line": 150,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void RemoveSlot( int node, int slot )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 153,
+      "remove": 9,
+      "insert": [
+        "        int* r = Rects( node );\n",
+        "        int* d = Ids( node );\n",
+        "        if ( slot != last )\n",
+        "        {\n",
+        "            r[slot] = r[last];\n",
+        "            r[slot + X1Offset] = r[last + X1Offset];\n",
+        "            r[slot + Y0Offset] = r[last + Y0Offset];\n",
+        "            r[slot + Y1Offset] = r[last + Y1Offset];\n"
+      ]
+    },
+    {
+      "line": 164,
+      "remove": 5,
+      "insert": [
+        "\n",
+        "        // The last slot is now unused: give it the empty sentinel box (its id stays stale).\n",
+        "        r[last] = SentinelLo;\n",
+        "        r[last + X1Offset] = SentinelHi;\n",
+        "        r[last + Y0Offset] = SentinelLo;\n",
+        "        r[last + Y1Offset] = SentinelHi;\n",
+        "        _counts[node] = ( byte ) last;\n"
+      ]
+    },
+    {
+      "line": 171,
+      "remove": 30,
+      "insert": [
+        "    // The bounding box of a node's used slots (the node must not be empty).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void ComputeNodeBBox( int node, out int bx0, out int by0, out int bx1, out int by1 )\n",
+        "    {\n",
+        "        int* p = Rects( node );\n",
+        "        var used = UsedLanes( node );\n",
+        "        var high = Vector512.Create( int.MaxValue );\n",
+        "        var low = Vector512.Create( int.MinValue );\n"
+      ]
+    },
+    {
+      "line": 202,
+      "remove": 3,
+      "insert": [
+        "        bx0 = MinLane( Vector512.ConditionalSelect( used, Vector512.Load( p ), high ) );\n",
+        "        bx1 = MaxLane( Vector512.ConditionalSelect( used, Vector512.Load( p + X1Offset ), low ) );\n",
+        "        by0 = MinLane( Vector512.ConditionalSelect( used, Vector512.Load( p + Y0Offset ), high ) );\n",
+        "        by1 = MaxLane( Vector512.ConditionalSelect( used, Vector512.Load( p + Y1Offset ), low ) );\n",
+        "    }\n"
+      ]
+    },
+    {
+      "line": 206,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int MinLane( Vector512<int> v )\n",
+        "    {\n",
+        "        var lanes = Vector256.Min( v.GetLower( ), v.GetUpper( ) );\n",
+        "        var best = Vector128.Min( lanes.GetLower( ), lanes.GetUpper( ) );\n",
+        "        best = Vector128.Min( best, Vector128.Shuffle( best, Vector128.Create( 2, 3, 0, 1 ) ) );\n"
+      ]
+    },
+    {
+      "line": 210,
+      "remove": 16,
+      "insert": [
+        "        return Vector128.Min( best, Vector128.Shuffle( best, Vector128.Create( 1, 0, 3, 2 ) ) ).ToScalar( );\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int MaxLane( Vector512<int> v )\n",
+        "    {\n",
+        "        var lanes = Vector256.Max( v.GetLower( ), v.GetUpper( ) );\n",
+        "        var best = Vector128.Max( lanes.GetLower( ), lanes.GetUpper( ) );\n",
+        "        best = Vector128.Max( best, Vector128.Shuffle( best, Vector128.Create( 2, 3, 0, 1 ) ) );\n",
+        "\n",
+        "        return Vector128.Max( best, Vector128.Shuffle( best, Vector128.Create( 1, 0, 3, 2 ) ) ).ToScalar( );\n"
+      ]
+    },
+    {
+      "line": 230,
+      "remove": 6,
+      "insert": [
+        "    // The child whose box needs the least enlargement to include the rectangle; ties go to\n",
+        "    // the smaller area, then to the lower slot. All 16 slots are evaluated at once and the\n",
+        "    // winner is found with reductions instead of a data-dependent branch per slot, which\n",
+        "    // mispredicted often. This is on the critical path of every level of an insert, so the\n",
+        "    // AVX-512 path multiplies even and odd slots separately (vpmuldq) instead of widening.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int ChooseSubtree( int* r, int cnt, int x0, int y0, int x1, int y1 )\n",
+        "    {\n",
+        "        var bx0 = Vector512.Load( r );\n",
+        "        var bx1 = Vector512.Load( r + X1Offset );\n",
+        "        var by0 = Vector512.Load( r + Y0Offset );\n",
+        "        var by1 = Vector512.Load( r + Y1Offset );\n",
+        "        var w = bx1 - bx0;\n",
+        "        var h = by1 - by0;\n",
+        "        var uw = Vector512.Max( bx1, Vector512.Create( x1 ) ) - Vector512.Min( bx0, Vector512.Create( x0 ) );\n",
+        "        var uh = Vector512.Max( by1, Vector512.Create( y1 ) ) - Vector512.Min( by0, Vector512.Create( y0 ) );\n",
+        "\n",
+        "        // Two halves of the 16 slots: A and B, with the slot number of each lane.\n",
+        "        Vector512<long> areaA, areaB, unionA, unionB, slotA, slotB;\n",
+        "        bool evenOdd = Avx512F.IsSupported && Bmi2.IsSupported;\n",
+        "        if ( evenOdd )\n",
+        "        {\n",
+        "            areaA = Avx512F.Multiply( w, h );\n",
+        "            areaB = Avx512F.Multiply( OddLanes( w ), OddLanes( h ) );\n",
+        "            unionA = Avx512F.Multiply( uw, uh );\n",
+        "            unionB = Avx512F.Multiply( OddLanes( uw ), OddLanes( uh ) );\n",
+        "            slotA = Vector512<long>.Indices << 1;\n",
+        "            slotB = slotA + Vector512<long>.One;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            (areaA, areaB) = Areas( bx0, by0, bx1, by1 );\n",
+        "            var (uwA, uwB) = Vector512.Widen( uw );\n",
+        "            var (uhA, uhB) = Vector512.Widen( uh );\n",
+        "            unionA = uwA * uhA;\n",
+        "            unionB = uwB * uhB;\n",
+        "            slotA = Vector512<long>.Indices;\n",
+        "            slotB = slotA + Vector512.Create( 8L );\n",
+        "        }\n",
+        "\n",
+        "        // Unused slots (sentinels) would have a negative enlargement: exclude them.\n",
+        "        var none = Vector512.Create( long.MaxValue );\n",
+        "        var vcnt = Vector512.Create( ( long ) cnt );\n",
+        "        var enlA = Vector512.ConditionalSelect( Vector512.LessThan( slotA, vcnt ), unionA - areaA, none );\n",
+        "        var enlB = Vector512.ConditionalSelect( Vector512.LessThan( slotB, vcnt ), unionB - areaB, none );\n",
+        "\n",
+        "        var minEnl = BroadcastMin( Vector512.Min( enlA, enlB ) );\n",
+        "        var candA = Vector512.ConditionalSelect( Vector512.Equals( enlA, minEnl ), areaA, none );\n",
+        "        var candB = Vector512.ConditionalSelect( Vector512.Equals( enlB, minEnl ), areaB, none );\n",
+        "        var minArea = BroadcastMin( Vector512.Min( candA, candB ) );\n",
+        "        uint winA = ( uint ) Vector512.Equals( candA, minArea ).ExtractMostSignificantBits( );\n",
+        "        uint winB = ( uint ) Vector512.Equals( candB, minArea ).ExtractMostSignificantBits( );\n",
+        "\n",
+        "        // Back to slot order: in the even/odd layout A holds the even slots and B the odd ones.\n",
+        "        uint win = evenOdd\n",
+        "            ? Bmi2.ParallelBitDeposit( winA, 0x5555 ) | Bmi2.ParallelBitDeposit( winB, 0xAAAA )\n",
+        "            : winA | (winB << 8);\n",
+        "\n",
+        "        Debug.Assert( win != 0, \"an internal node has at least one child\" );\n",
+        "\n",
+        "        return BitOperations.TrailingZeroCount( win );\n",
+        "    }\n",
+        "\n",
+        "    // The odd 32-bit lanes moved into the even ones (for vpmuldq).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Vector512<int> OddLanes( Vector512<int> v )\n",
+        "    {\n",
+        "        return Vector512.ShiftRightLogical( v.AsInt64( ), 32 ).AsInt32( );\n",
+        "    }\n",
+        "\n",
+        "    // The smallest lane of v in every lane (vector reductions; a scalar Math.Min would\n",
+        "    // become a data-dependent branch inside the loops that use this).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Vector512<long> BroadcastMin( Vector512<long> v )\n",
+        "    {\n",
+        "        // Butterfly: every lane ends up with the minimum, so no broadcast is needed.\n",
+        "        v = Vector512.Min( v, Vector512.Shuffle( v, Vector512.Create( 4L, 5, 6, 7, 0, 1, 2, 3 ) ) );\n",
+        "        v = Vector512.Min( v, Vector512.Shuffle( v, Vector512.Create( 2L, 3, 0, 1, 6, 7, 4, 5 ) ) );\n",
+        "\n",
+        "        return Vector512.Min( v, Vector512.Shuffle( v, Vector512.Create( 1L, 0, 3, 2, 5, 4, 7, 6 ) ) );\n",
+        "    }\n",
+        "\n",
+        "    // Grows one slot's box to include the rectangle. Each column is rewritten with only that\n",
+        "    // lane changed, so no branch depends on which edges grow.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ExpandSlot( int* p, int slot, int x0, int y0, int x1, int y1 )\n",
+        "    {\n",
+        "        var lane = Vector512.Equals( Vector512<int>.Indices, Vector512.Create( slot ) );\n",
+        "\n",
+        "        var c = Vector512.Load( p );\n",
+        "        Vector512.ConditionalSelect( lane, Vector512.Min( c, Vector512.Create( x0 ) ), c ).Store( p );\n",
+        "\n",
+        "        c = Vector512.Load( p + X1Offset );\n",
+        "        Vector512.ConditionalSelect( lane, Vector512.Max( c, Vector512.Create( x1 ) ), c ).Store( p + X1Offset );\n",
+        "\n",
+        "        c = Vector512.Load( p + Y0Offset );\n",
+        "        Vector512.ConditionalSelect( lane, Vector512.Min( c, Vector512.Create( y0 ) ), c ).Store( p + Y0Offset );\n",
+        "\n",
+        "        c = Vector512.Load( p + Y1Offset );\n",
+        "        Vector512.ConditionalSelect( lane, Vector512.Max( c, Vector512.Create( y1 ) ), c ).Store( p + Y1Offset );\n",
+        "    }\n",
+        "\n",
+        "    public void Insert( int x0, int y0, int x1, int y1, int id )\n",
+        "    {\n",
+        "        if ( x0 > x1 | y0 > y1 )\n",
+        "        {\n",
+        "            _hasInverted = true;\n",
+        "        }\n",
+        "\n",
+        "        if ( _root < 0 )\n",
+        "        {\n",
+        "            int root = AllocNode( );\n",
+        "            WriteSlot( root, 0, x0, y0, x1, y1, id );\n",
+        "            _counts[root] = 1;\n",
+        "            _root = root;\n"
+      ]
+    },
+    {
+      "line": 238,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 240,
+      "remove": 2,
+      "insert": [
+        "        else\n",
+        "        {\n",
+        "            InsertAtLevel( x0, y0, x1, y1, id, 0 );\n",
+        "            _count++;\n",
+        "        }\n",
+        "\n",
+        "        // The native buffers are freed by the finalizer: keep this alive until they are no\n",
+        "        // longer used (here and in every public method that uses them).\n",
+        "        GC.KeepAlive( this );\n"
+      ]
+    },
+    {
+      "line": 244,
+      "remove": 1,
+      "insert": [
+        "    private void InsertAtLevel( int x0, int y0, int x1, int y1, int data, int targetLevel )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 248,
+      "remove": 0,
+      "insert": [
+        "        // Descend to the target level, recording the path.\n"
+      ]
+    },
+    {
+      "line": 250,
+      "remove": 51,
+      "insert": [
+        "        while ( level > targetLevel )\n",
+        "        {\n",
+        "            int* r = Rects( cur );\n",
+        "            int* d = Ids( cur );\n",
+        "            int bestIdx = ChooseSubtree( r, _counts[cur], x0, y0, x1, y1 );\n"
+      ]
+    },
+    {
+      "line": 309,
+      "remove": 5,
+      "insert": [
+        "            ExpandSlot( r, bestIdx, x0, y0, x1, y1 );\n"
+      ]
+    },
+    {
+      "line": 315,
+      "remove": 1,
+      "insert": [
+        "            cur = d[bestIdx];\n"
+      ]
+    },
+    {
+      "line": 320,
+      "remove": 3,
+      "insert": [
+        "        if ( curCnt < M )\n",
+        "        {\n",
+        "            WriteSlot( cur, curCnt, x0, y0, x1, y1, data );\n",
+        "            _counts[cur] = ( byte ) (curCnt + 1);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 326,
+      "remove": 2,
+      "insert": [
+        "        // Node overflow: quadratic split and propagate upward. It allocates at most one node per\n",
+        "        // level plus a new root. The boxes on the path may already have grown, but they still\n",
+        "        // contain their subtrees, so if ReserveNodes throws the tree is valid (just without the\n",
+        "        // new entry).\n",
+        "        ReserveNodes( _height + 1 );\n",
+        "\n",
+        "        int newNode = SplitNode( cur, x0, y0, x1, y1, data,\n"
+      ]
+    },
+    {
+      "line": 329,
+      "remove": 1,
+      "insert": [
+        "            out int rx0, out int ry0, out int rx1, out int ry1 );\n"
+      ]
+    },
+    {
+      "line": 332,
+      "remove": 5,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n",
+        "            // The root split: a new root holds the two halves.\n",
+        "            if ( curLevel == _height - 1 )\n",
+        "            {\n",
+        "                int newRoot = AllocNode( );\n",
+        "                WriteSlot( newRoot, 0, lx0, ly0, lx1, ly1, cur );\n",
+        "                WriteSlot( newRoot, 1, rx0, ry0, rx1, ry1, newNode );\n"
+      ]
+    },
+    {
+      "line": 340,
+      "remove": 0,
+      "insert": [
+        "                Debug.Assert( _height <= MaxHeight );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 346,
+      "remove": 1,
+      "insert": [
+        "            // The split node's slot in the parent gets the first half's box.\n",
+        "            int* pp = Rects( parent ) + slot;\n"
+      ]
+    },
+    {
+      "line": 348,
+      "remove": 3,
+      "insert": [
+        "            pp[X1Offset] = lx1;\n",
+        "            pp[Y0Offset] = ly0;\n",
+        "            pp[Y1Offset] = ly1;\n"
+      ]
+    },
+    {
+      "line": 352,
+      "remove": 0,
+      "insert": [
+        "            // The new node goes into the parent, which splits in turn when it is full.\n"
+      ]
+    },
+    {
+      "line": 353,
+      "remove": 3,
+      "insert": [
+        "            if ( pCnt < M )\n",
+        "            {\n",
+        "                WriteSlot( parent, pCnt, rx0, ry0, rx1, ry1, newNode );\n",
+        "                _counts[parent] = ( byte ) (pCnt + 1);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 359,
+      "remove": 1,
+      "insert": [
+        "            newNode = SplitNode( parent, rx0, ry0, rx1, ry1, newNode,\n"
+      ]
+    },
+    {
+      "line": 361,
+      "remove": 1,
+      "insert": [
+        "                out rx0, out ry0, out rx1, out ry1 );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 367,
+      "remove": 0,
+      "insert": [
+        "    // 64-bit areas (x1 - x0) * (y1 - y0) of 16 boxes, as lanes 0-7 and 8-15.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static (Vector512<long> Lo, Vector512<long> Hi) Areas(\n",
+        "        Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1 )\n",
+        "    {\n",
+        "        var (wLo, wHi) = Vector512.Widen( x1 - x0 );\n",
+        "        var (hLo, hHi) = Vector512.Widen( y1 - y0 );\n",
+        "\n",
+        "        return (wLo * hLo, wHi * hHi);\n",
+        "    }\n",
+        "\n",
+        "    // Areas of the unions of 16 boxes with the box (bx0, by0, bx1, by1).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static (Vector512<long> Lo, Vector512<long> Hi) UnionAreas(\n",
+        "        Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1,\n",
+        "        int bx0, int by0, int bx1, int by1 )\n",
+        "    {\n",
+        "        return Areas( Vector512.Min( x0, Vector512.Create( bx0 ) ), Vector512.Min( y0, Vector512.Create( by0 ) ),\n",
+        "            Vector512.Max( x1, Vector512.Create( bx1 ) ), Vector512.Max( y1, Vector512.Create( by1 ) ) );\n",
+        "    }\n",
+        "\n",
+        "    // The largest lane of v in every lane (see BroadcastMin).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Vector512<long> BroadcastMax( Vector512<long> v )\n",
+        "    {\n",
+        "        v = Vector512.Max( v, Vector512.Shuffle( v, Vector512.Create( 4L, 5, 6, 7, 0, 1, 2, 3 ) ) );\n",
+        "        v = Vector512.Max( v, Vector512.Shuffle( v, Vector512.Create( 2L, 3, 0, 1, 6, 7, 4, 5 ) ) );\n",
+        "\n",
+        "        return Vector512.Max( v, Vector512.Shuffle( v, Vector512.Create( 1L, 0, 3, 2, 5, 4, 7, 6 ) ) );\n",
+        "    }\n",
+        "\n",
+        "    // The sign bits of lanes 0-7 (lo) and 8-15 (hi) as one 16-bit mask.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint Bits( Vector512<long> lo, Vector512<long> hi )\n",
+        "    {\n",
+        "        return ( uint ) lo.ExtractMostSignificantBits( ) | (( uint ) hi.ExtractMostSignificantBits( ) << 8);\n",
+        "    }\n",
+        "\n",
+        "    // The union of two boxes stored as (x0, y0, x1, y1).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Vector128<int> Union( Vector128<int> a, Vector128<int> b )\n",
+        "    {\n",
+        "        return Vector128.ConditionalSelect( Vector128.Create( -1, -1, 0, 0 ), Vector128.Min( a, b ), Vector128.Max( a, b ) );\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static long BoxArea( Vector128<int> b )\n",
+        "    {\n",
+        "        return ( long ) (b.GetElement( 2 ) - b.GetElement( 0 )) * (b.GetElement( 3 ) - b.GetElement( 1 ));\n",
+        "    }\n",
+        "\n",
+        "    // Guttman's quadratic split of a full node plus one entry. It makes the same groups, in\n",
+        "    // the same order and with the same tie-breaks, as the scalar algorithm (seed pairs in index\n",
+        "    // order, PickNext over the remaining entries in swap-remove order), but without\n",
+        "    // data-dependent branches: those mispredicted many times per split.\n"
+      ]
+    },
+    {
+      "line": 370,
+      "remove": 1,
+      "insert": [
+        "        out int g2x0, out int g2y0, out int g2x1, out int g2y1 )\n",
+        "    {\n",
+        "        int* nr = Rects( node );\n",
+        "        int* nd = Ids( node );\n",
+        "        var ex0 = Vector512.Load( nr );\n",
+        "        var ex1 = Vector512.Load( nr + X1Offset );\n",
+        "        var ey0 = Vector512.Load( nr + Y0Offset );\n",
+        "        var ey1 = Vector512.Load( nr + Y1Offset );\n",
+        "        var eid = Vector512.Load( nd );\n",
+        "        var (areaLo, areaHi) = Areas( ex0, ey0, ex1, ey1 );\n",
+        "        long addArea = ( long ) (addX1 - addX0) * (addY1 - addY0);\n",
+        "        var laneLo = Vector512<long>.Indices;\n",
+        "        var laneHi = laneLo + Vector512.Create( 8L );\n"
+      ]
+    },
+    {
+      "line": 372,
+      "remove": 52,
+      "insert": [
+        "        // 1. PickSeeds: the pair i < j maximizing area(union) - area(i) - area(j), the first\n",
+        "        // pair in index order on ties. Lane j keeps the best value of column j and the first i\n",
+        "        // reaching it; the pairs (i, 16) with the added entry are one more vector over i.\n",
+        "        var bestLo = Vector512.Create( long.MinValue );\n",
+        "        var bestHi = bestLo;\n",
+        "        var bestILo = Vector512<long>.Zero;\n",
+        "        var bestIHi = bestILo;\n",
+        "        for ( int i = 0; i < M - 1; i++ )\n",
+        "        {\n",
+        "            int ix0 = nr[i], ix1 = nr[i + X1Offset], iy0 = nr[i + Y0Offset], iy1 = nr[i + Y1Offset];\n",
+        "            var (uLo, uHi) = UnionAreas( ex0, ey0, ex1, ey1, ix0, iy0, ix1, iy1 );\n",
+        "            var ia = Vector512.Create( ( long ) (ix1 - ix0) * (iy1 - iy0) );\n",
+        "            var dLo = uLo - areaLo - ia;\n",
+        "            var dHi = uHi - areaHi - ia;\n",
+        "            var vi = Vector512.Create( ( long ) i );\n",
+        "            var upLo = Vector512.GreaterThan( dLo, bestLo ) & Vector512.GreaterThan( laneLo, vi );\n",
+        "            var upHi = Vector512.GreaterThan( dHi, bestHi ) & Vector512.GreaterThan( laneHi, vi );\n",
+        "            bestLo = Vector512.ConditionalSelect( upLo, dLo, bestLo );\n",
+        "            bestHi = Vector512.ConditionalSelect( upHi, dHi, bestHi );\n",
+        "            bestILo = Vector512.ConditionalSelect( upLo, vi, bestILo );\n",
+        "            bestIHi = Vector512.ConditionalSelect( upHi, vi, bestIHi );\n"
+      ]
+    },
+    {
+      "line": 426,
+      "remove": 7,
+      "insert": [
+        "        // The pairs (i, 16) with the added entry.\n",
+        "        var (aLo, aHi) = UnionAreas( ex0, ey0, ex1, ey1, addX0, addY0, addX1, addY1 );\n",
+        "        var addA = Vector512.Create( addArea );\n",
+        "        var lastLo = aLo - areaLo - addA;\n",
+        "        var lastHi = aHi - areaHi - addA;\n"
+      ]
+    },
+    {
+      "line": 434,
+      "remove": 5,
+      "insert": [
+        "        var top = BroadcastMax( Vector512.Max( Vector512.Max( bestLo, bestHi ), Vector512.Max( lastLo, lastHi ) ) );\n",
+        "        var none = Vector512.Create( long.MaxValue );\n",
+        "        var sixteen = Vector512.Create( 16L );\n"
+      ]
+    },
+    {
+      "line": 440,
+      "remove": 5,
+      "insert": [
+        "        // Pairs reaching the maximum, as i * 32 + j: the smallest is the first in index order.\n",
+        "        var pairs = Vector512.Min(\n",
+        "            Vector512.Min( Vector512.ConditionalSelect( Vector512.Equals( bestLo, top ), (bestILo << 5) + laneLo, none ),\n",
+        "                          Vector512.ConditionalSelect( Vector512.Equals( bestHi, top ), (bestIHi << 5) + laneHi, none ) ),\n",
+        "            Vector512.Min( Vector512.ConditionalSelect( Vector512.Equals( lastLo, top ), (laneLo << 5) + sixteen, none ),\n",
+        "                          Vector512.ConditionalSelect( Vector512.Equals( lastHi, top ), (laneHi << 5) + sixteen, none ) ) );\n"
+      ]
+    },
+    {
+      "line": 446,
+      "remove": 14,
+      "insert": [
+        "        int firstPair = ( int ) BroadcastMin( pairs ).ToScalar( );\n",
+        "        int seed1 = firstPair >> 5;\n",
+        "        int seed2 = firstPair & 31;\n"
+      ]
+    },
+    {
+      "line": 461,
+      "remove": 6,
+      "insert": [
+        "        // The groups start with the seeds (seed1 < seed2, so seed1 is a node entry).\n",
+        "        var box1 = Vector128.Create( nr[seed1], nr[seed1 + Y0Offset], nr[seed1 + X1Offset], nr[seed1 + Y1Offset] );\n",
+        "        int id1 = nd[seed1];\n",
+        "        var addBox = Vector128.Create( addX0, addY0, addX1, addY1 );\n",
+        "        var box2 = addBox;\n",
+        "        int id2 = addData;\n",
+        "        if ( seed2 < M )\n",
+        "        {\n",
+        "            box2 = Vector128.Create( nr[seed2], nr[seed2 + Y0Offset], nr[seed2 + X1Offset], nr[seed2 + Y1Offset] );\n",
+        "            id2 = nd[seed2];\n"
+      ]
+    },
+    {
+      "line": 469,
+      "remove": 13,
+      "insert": [
+        "        // The other 15 entries keep their lanes, except that the added entry takes the lane of\n",
+        "        // seed2 when that seed is a node entry; seed1's lane stays unused. pos is an entry's\n",
+        "        // index in the scalar algorithm's list of remaining entries: the 17 entries in index\n",
+        "        // order without the two seeds (0..14), so the added entry (index 16) is always last\n",
+        "        // (LastPos). Assigned marks entries already in a group. Example: seeds 3 and 9 give\n",
+        "        // lanes 0-2 pos 0-2, lanes 4-8 pos 3-7, lanes 10-15 pos 8-13, and the added entry,\n",
+        "        // which takes lane 9, pos 14; lane 3 is Assigned.\n",
+        "        const long LastPos = 14;\n",
+        "        const long Assigned = 99; // any value above LastPos\n",
+        "        var put = Vector512.Equals( Vector512<int>.Indices, Vector512.Create( seed2 ) );\n",
+        "        var rx0 = Vector512.ConditionalSelect( put, Vector512.Create( addX0 ), ex0 );\n",
+        "        var rx1 = Vector512.ConditionalSelect( put, Vector512.Create( addX1 ), ex1 );\n",
+        "        var ry0 = Vector512.ConditionalSelect( put, Vector512.Create( addY0 ), ey0 );\n",
+        "        var ry1 = Vector512.ConditionalSelect( put, Vector512.Create( addY1 ), ey1 );\n",
+        "        var rid = Vector512.ConditionalSelect( put, Vector512.Create( addData ), eid );\n",
+        "\n",
+        "        // A copy of the remaining entries for reads by lane: x0, y0, x1, y1 (box order), then the ids.\n",
+        "        int* rem = stackalloc int[5 * M];\n",
+        "        rx0.Store( rem );\n",
+        "        ry0.Store( rem + M );\n",
+        "        rx1.Store( rem + 2 * M );\n",
+        "        ry1.Store( rem + 3 * M );\n",
+        "        rid.Store( rem + 4 * M );\n",
+        "\n",
+        "        var vs1 = Vector512.Create( ( long ) seed1 );\n",
+        "        var vs2 = Vector512.Create( ( long ) seed2 );\n",
+        "        var put2Lo = Vector512.Equals( laneLo, vs2 );\n",
+        "        var put2Hi = Vector512.Equals( laneHi, vs2 );\n",
+        "        // GreaterThan is all ones (-1) where true.\n",
+        "        var posLo = laneLo + Vector512.GreaterThan( laneLo, vs1 ).AsInt64( ) + Vector512.GreaterThan( laneLo, vs2 ).AsInt64( );\n",
+        "        var posHi = laneHi + Vector512.GreaterThan( laneHi, vs1 ).AsInt64( ) + Vector512.GreaterThan( laneHi, vs2 ).AsInt64( );\n",
+        "        posLo = Vector512.ConditionalSelect( put2Lo, Vector512.Create( LastPos ), posLo );\n",
+        "        posHi = Vector512.ConditionalSelect( put2Hi, Vector512.Create( LastPos ), posHi );\n",
+        "        posLo = Vector512.ConditionalSelect( Vector512.Equals( laneLo, vs1 ), Vector512.Create( Assigned ), posLo );\n",
+        "        posHi = Vector512.ConditionalSelect( Vector512.Equals( laneHi, vs1 ), Vector512.Create( Assigned ), posHi );\n",
+        "\n",
+        "        // The first group goes back into the node, which is cleared; the second into a new node.\n",
+        "        int newNode = AllocNode( );\n",
+        "        InitNodeSentinels( node );\n",
+        "        int* n1r = Rects( node );\n",
+        "        int* n1d = Ids( node );\n",
+        "        int* n2r = Rects( newNode );\n",
+        "        int* n2d = Ids( newNode );\n",
+        "        nint rectStride = ( nint ) (n2r - n1r);\n",
+        "        nint dataStride = ( nint ) (n2d - n1d);\n",
+        "\n",
+        "        // Group state indexed by group (0 or 1), so that adding to either group is the same code.\n",
+        "        Vector128<int>* box = stackalloc Vector128<int>[2];\n",
+        "        long* area = stackalloc long[2];\n",
+        "        int* cnt = stackalloc int[2];\n",
+        "        box[0] = box1;\n",
+        "        box[1] = box2;\n",
+        "        area[0] = BoxArea( box1 );\n",
+        "        area[1] = BoxArea( box2 );\n",
+        "        cnt[0] = 1;\n",
+        "        cnt[1] = 1;\n",
+        "\n",
+        "        // Each group starts with its seed.\n",
+        "        n1r[0] = box1.GetElement( 0 );\n",
+        "        n1r[Y0Offset] = box1.GetElement( 1 );\n",
+        "        n1r[X1Offset] = box1.GetElement( 2 );\n",
+        "        n1r[Y1Offset] = box1.GetElement( 3 );\n",
+        "        n1d[0] = id1;\n",
+        "        n2r[0] = box2.GetElement( 0 );\n",
+        "        n2r[Y0Offset] = box2.GetElement( 1 );\n",
+        "        n2r[X1Offset] = box2.GetElement( 2 );\n",
+        "        n2r[Y1Offset] = box2.GetElement( 3 );\n",
+        "        n2d[0] = id2;\n",
+        "\n",
+        "        // Enlargement of each group's box by each remaining entry.\n",
+        "        var (u1Lo, u1Hi) = UnionAreas( rx0, ry0, rx1, ry1, box1.GetElement( 0 ), box1.GetElement( 1 ), box1.GetElement( 2 ), box1.GetElement( 3 ) );\n",
+        "        var (u2Lo, u2Hi) = UnionAreas( rx0, ry0, rx1, ry1, box2.GetElement( 0 ), box2.GetElement( 1 ), box2.GetElement( 2 ), box2.GetElement( 3 ) );\n",
+        "        var d1Lo = u1Lo - Vector512.Create( area[0] );\n",
+        "        var d1Hi = u1Hi - Vector512.Create( area[0] );\n",
+        "        var d2Lo = u2Lo - Vector512.Create( area[1] );\n",
+        "        var d2Hi = u2Hi - Vector512.Create( area[1] );\n",
+        "\n",
+        "        // 2. PickNext.\n",
+        "        var fifteen = Vector512.Create( LastPos + 1 );\n",
+        "        int remCnt = 15;\n",
+        "        while ( remCnt > 0 )\n",
+        "        {\n",
+        "            int forced = cnt[0] + remCnt == MinFill ? 0 : cnt[1] + remCnt == MinFill ? 1 : -1;\n",
+        "            if ( forced >= 0 )\n",
+        "            {\n",
+        "                // The group needs all remaining entries to reach MinFill: append them in list order.\n",
+        "                int* gr = n1r + forced * rectStride;\n",
+        "                int* gd = n1d + forced * dataStride;\n",
+        "                int c = cnt[forced];\n",
+        "                var b = box[forced];\n",
+        "                for ( int k = 0; k < remCnt; k++ )\n",
+        "                {\n",
+        "                    var vk = Vector512.Create( ( long ) k );\n",
+        "                    uint atK = Bits( Vector512.Equals( posLo, vk ), Vector512.Equals( posHi, vk ) );\n",
+        "                    Debug.Assert( atK != 0, \"list positions 0 .. remCnt - 1 are all in use\" );\n",
+        "                    int lane = BitOperations.TrailingZeroCount( atK );\n",
+        "\n",
+        "                    var e = Vector128.Create( rem[lane], rem[lane + M], rem[lane + 2 * M], rem[lane + 3 * M] );\n",
+        "                    gr[c] = e.GetElement( 0 );\n",
+        "                    gr[c + Y0Offset] = e.GetElement( 1 );\n",
+        "                    gr[c + X1Offset] = e.GetElement( 2 );\n",
+        "                    gr[c + Y1Offset] = e.GetElement( 3 );\n",
+        "                    gd[c] = rem[lane + 4 * M];\n",
+        "                    c++;\n",
+        "                    b = Union( b, e );\n"
+      ]
+    },
+    {
+      "line": 483,
+      "remove": 14,
+      "insert": [
+        "\n",
+        "                cnt[forced] = c;\n",
+        "                box[forced] = b;\n"
+      ]
+    },
+    {
+      "line": 500,
+      "remove": 10,
+      "insert": [
+        "            // The entry with the largest |d1 - d2|; on ties the first in list order. One reduction\n",
+        "            // over keys (diff << PosBits) | (15 - pos): the largest key has the largest diff and,\n",
+        "            // among equal diffs, the smallest pos. Example: diffs 7 at pos 2 and 7 at pos 5 give\n",
+        "            // keys 7 * 16 + 13 = 125 and 7 * 16 + 10 = 122, so pos 2 wins. diff saturates at\n",
+        "            // 2^59 - 1 so that the shift cannot overflow (only reached for boxes wider than about\n",
+        "            // 2^29, where ties may then be broken differently; the tree stays valid). Assigned\n",
+        "            // entries get key -1.\n",
+        "            const int PosBits = 4;\n",
+        "            var maxD = Vector512.Create( (1L << (63 - PosBits)) - 1 );\n",
+        "            var keyLo = (Vector512.Min( Vector512.Abs( d1Lo - d2Lo ), maxD ) << PosBits) | (fifteen - posLo);\n",
+        "            var keyHi = (Vector512.Min( Vector512.Abs( d1Hi - d2Hi ), maxD ) << PosBits) | (fifteen - posHi);\n",
+        "            keyLo = Vector512.ConditionalSelect( Vector512.LessThan( posLo, fifteen ), keyLo, Vector512.Create( -1L ) );\n",
+        "            keyHi = Vector512.ConditionalSelect( Vector512.LessThan( posHi, fifteen ), keyHi, Vector512.Create( -1L ) );\n"
+      ]
+    },
+    {
+      "line": 511,
+      "remove": 3,
+      "insert": [
+        "            var best = BroadcastMax( Vector512.Max( keyLo, keyHi ) );\n",
+        "            var firstPos = fifteen - (best & fifteen);\n",
+        "            uint bestLanes = Bits( Vector512.Equals( keyLo, best ), Vector512.Equals( keyHi, best ) );\n",
+        "            Debug.Assert( bestLanes != 0, \"an entry remains while remCnt > 0\" );\n",
+        "            int pick = BitOperations.TrailingZeroCount( bestLanes );\n"
+      ]
+    },
+    {
+      "line": 515,
+      "remove": 1,
+      "insert": [
+        "            // Group 1 if its enlargement is smaller; on ties the smaller area, then the smaller count.\n",
+        "            bool tieToFirst = (area[0] < area[1]) | ((area[0] == area[1]) & (cnt[0] <= cnt[1]));\n",
+        "            var tieMask = Vector512.Create( tieToFirst ? -1L : 0L );\n",
+        "            uint toFirst = Bits( Vector512.LessThan( d1Lo, d2Lo ) | (Vector512.Equals( d1Lo, d2Lo ) & tieMask),\n",
+        "                                Vector512.LessThan( d1Hi, d2Hi ) | (Vector512.Equals( d1Hi, d2Hi ) & tieMask) );\n",
+        "            int g = ( int ) (((toFirst >> pick) & 1) ^ 1);\n",
+        "\n",
+        "            // Append the picked entry to group g and grow the group's box.\n",
+        "            var entry = Vector128.Create( rem[pick], rem[pick + M], rem[pick + 2 * M], rem[pick + 3 * M] );\n",
+        "            int* r = n1r + g * rectStride;\n",
+        "            int slot = cnt[g];\n",
+        "            r[slot] = entry.GetElement( 0 );\n",
+        "            r[slot + Y0Offset] = entry.GetElement( 1 );\n",
+        "            r[slot + X1Offset] = entry.GetElement( 2 );\n",
+        "            r[slot + Y1Offset] = entry.GetElement( 3 );\n",
+        "            n1d[g * dataStride + slot] = rem[pick + 4 * M];\n",
+        "            cnt[g] = slot + 1;\n",
+        "\n",
+        "            var nb = Union( box[g], entry );\n",
+        "            long na = BoxArea( nb );\n",
+        "            box[g] = nb;\n",
+        "            area[g] = na;\n",
+        "\n",
+        "            // Refresh the enlargements of the group that grew.\n",
+        "            var (uLo, uHi) = UnionAreas( rx0, ry0, rx1, ry1, nb.GetElement( 0 ), nb.GetElement( 1 ), nb.GetElement( 2 ), nb.GetElement( 3 ) );\n",
+        "            var vna = Vector512.Create( na );\n",
+        "            // All ones when the entry went to the first group (g == 0).\n",
+        "            var first = Vector512.Create( ( long ) g - 1 );\n",
+        "            d1Lo = Vector512.ConditionalSelect( first, uLo - vna, d1Lo );\n",
+        "            d1Hi = Vector512.ConditionalSelect( first, uHi - vna, d1Hi );\n",
+        "            d2Lo = Vector512.ConditionalSelect( first, d2Lo, uLo - vna );\n",
+        "            d2Hi = Vector512.ConditionalSelect( first, d2Hi, uHi - vna );\n",
+        "\n",
+        "            // Swap-remove: the last entry of the list takes the picked entry's place.\n"
+      ]
+    },
+    {
+      "line": 517,
+      "remove": 52,
+      "insert": [
+        "            var vLast = Vector512.Create( ( long ) remCnt );\n",
+        "            var vPicked = Vector512.Create( firstPos.ToScalar( ) );\n",
+        "            posLo = Vector512.ConditionalSelect( Vector512.Equals( posLo, vLast ), vPicked, posLo );\n",
+        "            posHi = Vector512.ConditionalSelect( Vector512.Equals( posHi, vLast ), vPicked, posHi );\n",
+        "            var vPick = Vector512.Create( ( long ) pick );\n",
+        "            posLo = Vector512.ConditionalSelect( Vector512.Equals( laneLo, vPick ), Vector512.Create( Assigned ), posLo );\n",
+        "            posHi = Vector512.ConditionalSelect( Vector512.Equals( laneHi, vPick ), Vector512.Create( Assigned ), posHi );\n"
+      ]
+    },
+    {
+      "line": 571,
+      "remove": 2,
+      "insert": [
+        "        var f = box[0];\n",
+        "        var s = box[1];\n",
+        "        g1x0 = f.GetElement( 0 );\n",
+        "        g1y0 = f.GetElement( 1 );\n",
+        "        g1x1 = f.GetElement( 2 );\n",
+        "        g1y1 = f.GetElement( 3 );\n",
+        "        g2x0 = s.GetElement( 0 );\n",
+        "        g2y0 = s.GetElement( 1 );\n",
+        "        g2x1 = s.GetElement( 2 );\n",
+        "        g2y1 = s.GetElement( 3 );\n",
+        "\n",
+        "        _counts[node] = ( byte ) cnt[0];\n",
+        "        _counts[newNode] = ( byte ) cnt[1];\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 578,
+      "remove": 2,
+      "insert": [
+        "    public bool Remove( int x0, int y0, int x1, int y1, int id )\n",
+        "    {\n",
+        "        if ( _root < 0 )\n",
+        "        {\n",
+        "            return false;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 583,
+      "remove": 0,
+      "insert": [
+        "        if ( !FindLeaf( x0, y0, x1, y1, id, pathNode, pathSlot, out int foundSlot ) )\n",
+        "        {\n",
+        "            GC.KeepAlive( this ); // see Insert\n"
+      ]
+    },
+    {
+      "line": 584,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 588,
+      "remove": 0,
+      "insert": [
+        "        // Condensation (below) detaches nodes that fall below MinFill and reinserts their\n",
+        "        // entries, which can split nodes. Count those entries now and reserve the nodes the\n",
+        "        // reinsertions may need before the first change, so that reaching MaxNodes throws with\n",
+        "        // the tree unchanged instead of losing detached entries. r reinsertions, each\n",
+        "        // allocating at most (height + 1) nodes while the height grows by at most one each,\n",
+        "        // need at most (r + 1) * (height + r + 1).\n",
+        "        int leaf = pathNode[0];\n",
+        "        if ( _counts[leaf] <= MinFill )\n",
+        "        {\n",
+        "            int reinserted = 0;\n",
+        "            int left = _counts[leaf] - 1;\n",
+        "            for ( int level = 0; level < _height - 1 && left < MinFill; level++ )\n",
+        "            {\n",
+        "                reinserted += left;\n",
+        "                left = _counts[pathNode[level + 1]] - 1;\n",
+        "            }\n",
+        "\n",
+        "            if ( reinserted > 0 )\n",
+        "            {\n",
+        "                ReserveNodes( (reinserted + 1) * (_height + reinserted + 1) );\n",
+        "            }\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 589,
+      "remove": 2,
+      "insert": [
+        "        RemoveSlot( leaf, foundSlot );\n"
+      ]
+    },
+    {
+      "line": 593,
+      "remove": 2,
+      "insert": [
+        "        if ( _height == 1 )\n",
+        "        {\n",
+        "            if ( _counts[leaf] == 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 600,
+      "remove": 0,
+      "insert": [
+        "                _freeCount = 0;\n",
+        "                _hasInverted = false;\n"
+      ]
+    },
+    {
+      "line": 601,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            goto Done;\n"
+      ]
+    },
+    {
+      "line": 614,
+      "remove": 1,
+      "insert": [
+        "        for ( int level = 0; level < _height - 1; level++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 617,
+      "remove": 2,
+      "insert": [
+        "            int* pp = Rects( parent ) + slot;\n",
+        "            int ox0 = pp[0], ox1 = pp[X1Offset], oy0 = pp[Y0Offset], oy1 = pp[Y1Offset];\n"
+      ]
+    },
+    {
+      "line": 620,
+      "remove": 1,
+      "insert": [
+        "            if ( _counts[cur] < MinFill )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 626,
+      "remove": 1,
+      "insert": [
+        "                RemoveSlot( parent, slot );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 628,
+      "remove": 1,
+      "insert": [
+        "                modX0 = ox0;\n",
+        "                modY0 = oy0;\n",
+        "                modX1 = ox1;\n",
+        "                modY1 = oy1;\n"
+      ]
+    },
+    {
+      "line": 630,
+      "remove": 1,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 632,
+      "remove": 1,
+      "insert": [
+        "                if ( checkBoundary && modX0 > ox0 && modX1 < ox1 && modY0 > oy0 && modY1 < oy1 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 636,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                ComputeNodeBBox( cur, out int nx0, out int ny0, out int nx1, out int ny1 );\n",
+        "                if ( nx0 == ox0 && nx1 == ox1 && ny0 == oy0 && ny1 == oy1 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 641,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 642,
+      "remove": 3,
+      "insert": [
+        "                pp[X1Offset] = nx1;\n",
+        "                pp[Y0Offset] = ny0;\n",
+        "                pp[Y1Offset] = ny1;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 652,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 656,
+      "remove": 1,
+      "insert": [
+        "        if ( elimCount > 0 )\n",
+        "        {\n",
+        "            // An eliminated node holds fewer than MinFill entries.\n"
+      ]
+    },
+    {
+      "line": 663,
+      "remove": 1,
+      "insert": [
+        "            for ( int e = elimCount - 1; e >= 0; e-- )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 667,
+      "remove": 8,
+      "insert": [
+        "                int* er = Rects( en );\n",
+        "                int* ed = Ids( en );\n",
+        "\n",
+        "                // Copy the entries out first: once the node is freed, a reinsertion may reuse it.\n",
+        "                for ( int i = 0; i < ec; i++ )\n",
+        "                {\n",
+        "                    ex0[i] = er[i];\n",
+        "                    ex1[i] = er[i + X1Offset];\n",
+        "                    ey0[i] = er[i + Y0Offset];\n",
+        "                    ey1[i] = er[i + Y1Offset];\n"
+      ]
+    },
+    {
+      "line": 677,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 679,
+      "remove": 2,
+      "insert": [
+        "                FreeNode( en );\n",
+        "\n",
+        "                for ( int i = 0; i < ec; i++ )\n",
+        "                {\n",
+        "                    InsertAtLevel( ex0[i], ey0[i], ex1[i], ey1[i], edata[i], el );\n"
+      ]
+    },
+    {
+      "line": 686,
+      "remove": 1,
+      "insert": [
+        "        while ( _height > 1 && _counts[_root] == 1 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 688,
+      "remove": 2,
+      "insert": [
+        "            _root = Ids( oldRoot )[0];\n",
+        "            FreeNode( oldRoot );\n"
+      ]
+    },
+    {
+      "line": 692,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "    Done:\n",
+        "        GC.KeepAlive( this );\n"
+      ]
+    },
+    {
+      "line": 696,
+      "remove": 3,
+      "insert": [
+        "    // Depth-first search for the leaf slot holding exactly this rectangle and id. Fills\n",
+        "    // pathNode/pathSlot from the leaf (level 0) up to the root. Iterative, so the scan of each\n",
+        "    // node keeps its state in registers.\n",
+        "    private bool FindLeaf( int rx0, int ry0, int rx1, int ry1, int id,\n",
+        "        int* pathNode, int* pathSlot, out int foundSlot )\n",
+        "    {\n",
+        "        int top = _height - 1;\n",
+        "        var vx0 = Vector512.Create( rx0 );\n",
+        "        var vx1 = Vector512.Create( rx1 );\n",
+        "        var vy0 = Vector512.Create( ry0 );\n",
+        "        var vy1 = Vector512.Create( ry1 );\n",
+        "        var vid = Vector512.Create( id );\n"
+      ]
+    },
+    {
+      "line": 700,
+      "remove": 3,
+      "insert": [
+        "        if ( top == 0 )\n",
+        "        {\n",
+        "            foundSlot = LeafMatch( _root, vx0, vy0, vx1, vy1, vid );\n",
+        "            pathNode[0] = _root;\n"
+      ]
+    },
+    {
+      "line": 704,
+      "remove": 24,
+      "insert": [
+        "            return foundSlot >= 0;\n",
+        "        }\n",
+        "\n",
+        "        // pending[level]: children of pathNode[level] that contain the rectangle, not yet visited.\n",
+        "        uint* pending = stackalloc uint[MaxHeight];\n",
+        "        int level = top;\n",
+        "        pathNode[level] = _root;\n",
+        "        pending[level] = UsedSlots( ContainMask( Rects( _root ), vx0, vy0, vx1, vy1 ), _counts[_root] );\n",
+        "\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            uint m = pending[level];\n",
+        "            if ( m == 0 )\n",
+        "            {\n",
+        "                // Nothing left to visit at this level: go back up.\n",
+        "                if ( ++level > top )\n",
+        "                {\n",
+        "                    break;\n"
+      ]
+    },
+    {
+      "line": 729,
+      "remove": 8,
+      "insert": [
+        "\n",
+        "                continue;\n",
+        "            }\n",
+        "\n",
+        "            int slot = BitOperations.TrailingZeroCount( m );\n",
+        "            pending[level] = m & (m - 1);\n",
+        "            pathSlot[level] = slot;\n",
+        "            int child = Ids( pathNode[level] )[slot];\n",
+        "            if ( level == 1 )\n",
+        "            {\n",
+        "                int found = LeafMatch( child, vx0, vy0, vx1, vy1, vid );\n",
+        "                if ( found >= 0 )\n",
+        "                {\n",
+        "                    pathNode[0] = child;\n",
+        "                    foundSlot = found;\n",
+        "\n",
+        "                    return true;\n"
+      ]
+    },
+    {
+      "line": 739,
+      "remove": 38,
+      "insert": [
+        "            else\n",
+        "            {\n",
+        "                level--;\n",
+        "                pathNode[level] = child;\n",
+        "                pending[level] = UsedSlots( ContainMask( Rects( child ), vx0, vy0, vx1, vy1 ), _counts[child] );\n"
+      ]
+    },
+    {
+      "line": 781,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 782,
+      "remove": 0,
+      "insert": [
+        "    }\n",
+        "\n",
+        "    // Slots whose box contains the rectangle. The caller masks out unused slots: an inverted\n",
+        "    // rectangle would be \"contained\" by their sentinel boxes.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint ContainMask( int* p, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1 )\n",
+        "    {\n",
+        "        var cont = Vector512.LessThanOrEqual( Vector512.Load( p ), x0 )\n",
+        "                 & Vector512.GreaterThanOrEqual( Vector512.Load( p + X1Offset ), x1 )\n",
+        "                 & Vector512.LessThanOrEqual( Vector512.Load( p + Y0Offset ), y0 )\n",
+        "                 & Vector512.GreaterThanOrEqual( Vector512.Load( p + Y1Offset ), y1 );\n",
+        "\n",
+        "        return ( uint ) cont.ExtractMostSignificantBits( );\n",
+        "    }\n",
+        "\n",
+        "    // The slot of a leaf holding exactly this entry, or -1. Ids are compared first, so the\n",
+        "    // leaf's boxes are only read for a matching id.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int LeafMatch( int leaf, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1, Vector512<int> id )\n",
+        "    {\n",
+        "        uint m = UsedSlots( ( uint ) Vector512.Equals( Vector512.Load( Ids( leaf ) ), id ).ExtractMostSignificantBits( ), _counts[leaf] );\n",
+        "        if ( m == 0 )\n",
+        "        {\n",
+        "            return -1;\n",
+        "        }\n",
+        "\n",
+        "        int* p = Rects( leaf );\n",
+        "        m &= ( uint ) (Vector512.Equals( Vector512.Load( p ), x0 )\n",
+        "                  & Vector512.Equals( Vector512.Load( p + X1Offset ), x1 )\n",
+        "                  & Vector512.Equals( Vector512.Load( p + Y0Offset ), y0 )\n",
+        "                  & Vector512.Equals( Vector512.Load( p + Y1Offset ), y1 )).ExtractMostSignificantBits( );\n",
+        "\n",
+        "        return m == 0 ? -1 : BitOperations.TrailingZeroCount( m );\n"
+      ]
+    },
+    {
+      "line": 786,
+      "remove": 2,
+      "insert": [
+        "    // Lanes (all ones) whose slot intersects the query. All 16 slots are tested at once; the\n",
+        "    // callers mask out unused slots (a very wide or inverted query can match their sentinels).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Vector512<int> Intersects(\n",
+        "        int* p, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1 )\n",
+        "    {\n",
+        "        return Vector512.LessThanOrEqual( Vector512.Load( p ), x1 )\n",
+        "             & Vector512.GreaterThanOrEqual( Vector512.Load( p + X1Offset ), x0 )\n",
+        "             & Vector512.LessThanOrEqual( Vector512.Load( p + Y0Offset ), y1 )\n",
+        "             & Vector512.GreaterThanOrEqual( Vector512.Load( p + Y1Offset ), y0 );\n",
+        "    }\n"
+      ]
+    },
+    {
+      "line": 789,
+      "remove": 1,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint IntersectMask(\n",
+        "        int* p, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1 )\n",
+        "    {\n",
+        "        return ( uint ) Intersects( p, x0, y0, x1, y1 ).ExtractMostSignificantBits( );\n",
+        "    }\n",
+        "\n",
+        "    // Bit i is set when slot i lies inside the query (only meaningful for used slots that\n",
+        "    // intersect it; callers AND it with such a mask).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint InsideMask(\n",
+        "        int* p, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1 )\n",
+        "    {\n",
+        "        var inside = Vector512.GreaterThanOrEqual( Vector512.Load( p ), x0 )\n",
+        "                   & Vector512.LessThanOrEqual( Vector512.Load( p + X1Offset ), x1 )\n",
+        "                   & Vector512.GreaterThanOrEqual( Vector512.Load( p + Y0Offset ), y0 )\n",
+        "                   & Vector512.LessThanOrEqual( Vector512.Load( p + Y1Offset ), y1 );\n",
+        "\n",
+        "        return ( uint ) inside.ExtractMostSignificantBits( );\n",
+        "    }\n",
+        "\n",
+        "    // Appends the ids in the selected lanes of a leaf, in slot order, writing only while the\n",
+        "    // output has room (cap must not exceed the buffer); total counts them all. With AVX-512 the\n",
+        "    // ids are packed with a register compress and written with one masked store of exactly\n",
+        "    // min(matches, room) lanes, so there is no loop per match and nothing is written past the\n",
+        "    // last reported id.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void AppendIds( int* ids, Vector512<int> lanes, int* pOut, int cap, ref int total )\n",
+        "    {\n",
+        "        uint mask = ( uint ) lanes.ExtractMostSignificantBits( );\n",
+        "        int t = total;\n",
+        "        int avail = cap - t;\n",
+        "        int n = BitOperations.PopCount( mask );\n",
+        "        if ( Avx512F.IsSupported )\n",
+        "        {\n",
+        "            if ( avail > 0 )\n",
+        "            {\n",
+        "                var packed = Avx512F.Compress( Vector512<int>.Zero, lanes, Vector512.Load( ids ) );\n",
+        "                int write = n < avail ? n : avail;\n",
+        "                Avx512F.MaskStore( pOut + t, Vector512.LessThan( Vector512<int>.Indices, Vector512.Create( write ) ), packed );\n",
+        "            }\n",
+        "\n",
+        "            total = t + n;\n",
+        "\n",
+        "            return;\n",
+        "        }\n",
+        "\n",
+        "        // Without AVX-512: one store per match.\n",
+        "        while ( mask != 0 )\n",
+        "        {\n",
+        "            int lane = BitOperations.TrailingZeroCount( mask );\n",
+        "            mask &= mask - 1;\n",
+        "            if ( t < cap )\n",
+        "            {\n",
+        "                pOut[t] = ids[lane];\n",
+        "            }\n",
+        "\n",
+        "            t++;\n",
+        "        }\n",
+        "\n",
+        "        total = t;\n",
+        "    }\n",
+        "\n",
+        "    // Appends all ids of a leaf (count is its entry count).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void AppendLeaf( int leaf, int count, int* pOut, int cap, ref int total )\n",
+        "    {\n",
+        "        AppendIds( Ids( leaf ), Vector512.LessThan( Vector512<int>.Indices, Vector512.Create( count ) ), pOut, cap, ref total );\n",
+        "    }\n",
+        "\n",
+        "    // Appends the ids of a leaf's entries that intersect the query. (One expression, so that\n",
+        "    // the JIT keeps all five comparisons in mask registers.)\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void AppendMatches( int leaf, int count, Vector512<int> x0, Vector512<int> y0, Vector512<int> x1, Vector512<int> y1,\n",
+        "        int* pOut, int cap, ref int total )\n",
+        "    {\n",
+        "        int* p = Rects( leaf );\n",
+        "        var lanes = Vector512.LessThan( Vector512<int>.Indices, Vector512.Create( count ) )\n",
+        "                  & Vector512.LessThanOrEqual( Vector512.Load( p ), x1 )\n",
+        "                  & Vector512.GreaterThanOrEqual( Vector512.Load( p + X1Offset ), x0 )\n",
+        "                  & Vector512.LessThanOrEqual( Vector512.Load( p + Y0Offset ), y1 )\n",
+        "                  & Vector512.GreaterThanOrEqual( Vector512.Load( p + Y1Offset ), y0 );\n",
+        "        AppendIds( p + IdsOffset, lanes, pOut, cap, ref total );\n",
+        "    }\n",
+        "\n",
+        "    // Writes the ids of the entries intersecting the query to outIds (at most cap of them, and\n",
+        "    // never more than outIds.Length) and returns how many there are in total.\n",
+        "    public int Search( int x0, int y0, int x1, int y1, int[] outIds, int cap )\n",
+        "    {\n",
+        "        if ( _root < 0 )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n",
+        "\n",
+        "        int length = outIds == null ? 0 : outIds.Length;\n",
+        "        if ( cap > length )\n",
+        "        {\n",
+        "            cap = length;\n",
+        "        }\n",
+        "\n",
+        "        fixed ( int* pOut = outIds )\n",
+        "        {\n",
+        "            var vqx0 = Vector512.Create( x0 );\n",
+        "            var vqy0 = Vector512.Create( y0 );\n",
+        "            var vqx1 = Vector512.Create( x1 );\n",
+        "            var vqy1 = Vector512.Create( y1 );\n"
+      ]
+    },
+    {
+      "line": 791,
+      "remove": 2,
+      "insert": [
+        "            if ( _height == 1 )\n",
+        "            {\n",
+        "                AppendMatches( _root, _counts[_root], vqx0, vqy0, vqx1, vqy1, pOut, cap, ref total );\n",
+        "                GC.KeepAlive( this ); // see Insert\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 796,
+      "remove": 2,
+      "insert": [
+        "            if ( x0 == x1 && y0 == y1 )\n",
+        "            {\n",
+        "                int points = SearchPoint( vqx0, vqy0, pOut, cap );\n",
+        "                GC.KeepAlive( this );\n",
+        "\n",
+        "                return points;\n"
+      ]
+    },
+    {
+      "line": 800,
+      "remove": 3,
+      "insert": [
+        "            // Explicit DFS stack of (inside << 31) | (level << 27) | nodeIdx: node ids take 27\n",
+        "            // bits (MaxNodes), levels 4 (MaxHeight), and the sign bit marks a subtree that lies\n",
+        "            // inside the query, so all of its entries match and its boxes are not read (such an\n",
+        "            // entry is negative, which is what \"packed < 0\" tests).\n",
+        "            // Max entries <= 1 + 15 * (MaxHeight - 1) < 256.\n",
+        "            const int Inside = 1 << 31;\n",
+        "            byte* counts = _counts; // a local: fields are reloaded after every store through a pointer\n",
+        "            int* stack = stackalloc int[SearchStackCap];\n"
+      ]
+    },
+    {
+      "line": 804,
+      "remove": 1,
+      "insert": [
+        "            stack[sp++] = ((_height - 1) << NodeIdBits) | _root;\n"
+      ]
+    },
+    {
+      "line": 806,
+      "remove": 6,
+      "insert": [
+        "            while ( sp > 0 )\n",
+        "            {\n",
+        "                int packed = stack[--sp];\n",
+        "                int node = packed & 0x07FFFFFF;\n",
+        "                int level = (packed >> NodeIdBits) & 0xF;\n",
+        "                int* d = Ids( node );\n"
+      ]
+    },
+    {
+      "line": 813,
+      "remove": 52,
+      "insert": [
+        "                if ( packed < 0 )\n",
+        "                {\n",
+        "                    // The subtree lies inside the query: report all of its entries.\n",
+        "                    int cnt = counts[node];\n",
+        "                    if ( level == 1 )\n",
+        "                    {\n",
+        "                        for ( int i = 0; i < cnt; i++ )\n",
+        "                        {\n",
+        "                            AppendLeaf( d[i], counts[d[i]], pOut, cap, ref total );\n"
+      ]
+    },
+    {
+      "line": 867,
+      "remove": 0,
+      "insert": [
+        "                    else\n",
+        "                    {\n",
+        "                        int childTag = Inside | ((level - 1) << NodeIdBits);\n",
+        "                        for ( int i = 0; i < cnt; i++ )\n",
+        "                        {\n",
+        "                            stack[sp++] = childTag | d[i];\n",
+        "                        }\n",
+        "                    }\n",
+        "\n",
+        "                    continue;\n"
+      ]
+    },
+    {
+      "line": 868,
+      "remove": 6,
+      "insert": []
+    },
+    {
+      "line": 875,
+      "remove": 3,
+      "insert": [
+        "                int* p = Rects( node );\n",
+        "                uint mask = UsedSlots( IntersectMask( p, vqx0, vqy0, vqx1, vqy1 ), counts[node] );\n",
+        "                uint inside = mask & InsideMask( p, vqx0, vqy0, vqx1, vqy1 );\n"
+      ]
+    },
+    {
+      "line": 879,
+      "remove": 13,
+      "insert": [
+        "                if ( level == 1 )\n",
+        "                {\n",
+        "                    // Children are leaves: report them here instead of pushing them.\n",
+        "                    for ( uint m = inside; m != 0; m &= m - 1 )\n",
+        "                    {\n",
+        "                        int leaf = d[BitOperations.TrailingZeroCount( m )];\n",
+        "                        AppendLeaf( leaf, counts[leaf], pOut, cap, ref total );\n",
+        "                    }\n",
+        "\n",
+        "                    for ( uint m = mask & ~inside; m != 0; m &= m - 1 )\n",
+        "                    {\n",
+        "                        int leaf = d[BitOperations.TrailingZeroCount( m )];\n",
+        "                        AppendMatches( leaf, counts[leaf], vqx0, vqy0, vqx1, vqy1, pOut, cap, ref total );\n",
+        "                    }\n",
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    int childLevel = (level - 1) << NodeIdBits;\n",
+        "                    while ( mask != 0 )\n",
+        "                    {\n",
+        "                        int lane = BitOperations.TrailingZeroCount( mask );\n",
+        "                        mask &= mask - 1;\n",
+        "                        stack[sp++] = ( int ) ((inside >> lane) << 31) | childLevel | d[lane];\n"
+      ]
+    },
+    {
+      "line": 895,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "            GC.KeepAlive( this );\n"
+      ]
+    },
+    {
+      "line": 900,
+      "remove": 3,
+      "insert": [
+        "    // Streamlined point-stabbing path (2 query vectors, no containment checks).\n",
+        "    private int SearchPoint( Vector512<int> vpx, Vector512<int> vpy, int* pOut, int cap )\n",
+        "    {\n",
+        "        byte* counts = _counts; // a local: fields are reloaded after every store through a pointer\n",
+        "        int* stack = stackalloc int[SearchStackCap];\n"
+      ]
+    },
+    {
+      "line": 904,
+      "remove": 5,
+      "insert": [
+        "        stack[sp++] = ((_height - 1) << NodeIdBits) | _root;\n"
+      ]
+    },
+    {
+      "line": 911,
+      "remove": 1,
+      "insert": [
+        "        while ( sp > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 914,
+      "remove": 1,
+      "insert": [
+        "            int level = packed >> NodeIdBits;\n"
+      ]
+    },
+    {
+      "line": 916,
+      "remove": 3,
+      "insert": [
+        "            int* d = Ids( node );\n",
+        "            uint mask = UsedSlots( IntersectMask( Rects( node ), vpx, vpy, vpx, vpy ), counts[node] );\n"
+      ]
+    },
+    {
+      "line": 920,
+      "remove": 28,
+      "insert": [
+        "            if ( level == 1 )\n",
+        "            {\n",
+        "                while ( mask != 0 )\n",
+        "                {\n",
+        "                    int leaf = d[BitOperations.TrailingZeroCount( mask )];\n",
+        "                    mask &= mask - 1;\n",
+        "                    AppendMatches( leaf, counts[leaf], vpx, vpy, vpx, vpy, pOut, cap, ref total );\n"
+      ]
+    },
+    {
+      "line": 949,
+      "remove": 13,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                int childLevelShifted = (level - 1) << NodeIdBits;\n",
+        "                while ( mask != 0 )\n",
+        "                {\n",
+        "                    int lane = BitOperations.TrailingZeroCount( mask );\n",
+        "                    mask &= mask - 1;\n",
+        "                    stack[sp++] = childLevelShifted | d[lane];\n"
+      ]
+    },
+    {
+      "line": 965,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 966,
+      "remove": 93,
+      "insert": []
+    },
+    {
+      "line": 1063,
+      "remove": 6,
+      "insert": [
+        "    // Doubles a capacity until it reaches needed (checked: throws rather than wrapping).\n",
+        "    private static int GrownCapacity( int current, int initial, int needed )\n",
+        "    {\n",
+        "        long cap = current == 0 ? initial : 2L * current;\n",
+        "        while ( cap < needed )\n",
+        "        {\n",
+        "            cap *= 2;\n",
+        "        }\n",
+        "\n",
+        "        return checked(( int ) cap);\n",
+        "    }\n",
+        "\n",
+        "    private void EnsurePqCap( int needed )\n",
+        "    {\n",
+        "        if ( needed <= _pqCap )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n",
+        "        int newCap = GrownCapacity( _pqCap, InitialPqCap, needed );\n",
+        "        _pqKey = ( ulong* ) NativeMemory.AlignedRealloc( _pqKey, checked(( nuint ) (( ulong ) newCap * sizeof( ulong ))), BufferAlignment );\n",
+        "        _pqNode = ( int* ) NativeMemory.AlignedRealloc( _pqNode, checked(( nuint ) (( ulong ) newCap * sizeof( int ))), BufferAlignment );\n"
+      ]
+    },
+    {
+      "line": 1072,
+      "remove": 6,
+      "insert": [
+        "    private void EnsureResCap( int needed )\n",
+        "    {\n",
+        "        if ( needed <= _resCap )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n",
+        "        int newCap = GrownCapacity( _resCap, InitialResCap, needed );\n",
+        "        _resDist = ( long* ) NativeMemory.AlignedRealloc( _resDist, checked(( nuint ) (( ulong ) newCap * sizeof( long ))), BufferAlignment );\n",
+        "        _resId = ( int* ) NativeMemory.AlignedRealloc( _resId, checked(( nuint ) (( ulong ) newCap * sizeof( int ))), BufferAlignment );\n"
+      ]
+    },
+    {
+      "line": 1081,
+      "remove": 2,
+      "insert": [
+        "    // The queue is a 4-ary min-heap: the children of slot i are 4i + 1 .. 4i + 4.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void PqPush( ulong* keys, int* nodes, ref int count, ulong key, int node )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 1084,
+      "remove": 1,
+      "insert": [
+        "        while ( i > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1086,
+      "remove": 1,
+      "insert": [
+        "            if ( key >= keys[parent] )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1091,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1095,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void PqPop( ulong* keys, int* nodes, ref int count, out ulong outKey, out int outNode )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 1100,
+      "remove": 1,
+      "insert": [
+        "        if ( n == 0 )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1104,
+      "remove": 1,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1106,
+      "remove": 1,
+      "insert": [
+        "            if ( c0 >= n )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1110,
+      "remove": 2,
+      "insert": [
+        "            if ( end > n )\n",
+        "            {\n",
+        "                end = n;\n",
+        "            }\n",
+        "\n",
+        "            for ( int c = c0 + 1; c < end; c++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1113,
+      "remove": 1,
+      "insert": [
+        "                if ( k < minK )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1118,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            if ( lastKey <= minK )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1123,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1127,
+      "remove": 4,
+      "insert": [
+        "    // Squared distances from the query point to the 16 slots, stored to distances; bit i of\n",
+        "    // the result is set when slot i is in use and not farther than threshold (the other\n",
+        "    // slots are stored as long.MaxValue). Exact only when every coordinate of the used slots\n",
+        "    // is within FastRange of the query point (see Nearest).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint ComputeDistances( int* rects, int count, Vector512<int> px, Vector512<int> py,\n",
+        "        long threshold, long* distances )\n",
+        "    {\n",
+        "        var dx = Vector512.Max( Vector512<int>.Zero, Vector512.Max( Vector512.Load( rects ) - px, px - Vector512.Load( rects + X1Offset ) ) );\n",
+        "        var dy = Vector512.Max( Vector512<int>.Zero, Vector512.Max( Vector512.Load( rects + Y0Offset ) - py, py - Vector512.Load( rects + Y1Offset ) ) );\n",
+        "        var (dxLo, dxHi) = Vector512.Widen( dx );\n",
+        "        var (dyLo, dyHi) = Vector512.Widen( dy );\n",
+        "        var lo = dxLo * dxLo + dyLo * dyLo;\n",
+        "        var hi = dxHi * dxHi + dyHi * dyHi;\n",
+        "\n",
+        "        var limit = Vector512.Create( threshold );\n",
+        "        var vcount = Vector512.Create( ( long ) count );\n",
+        "        var okLo = Vector512.LessThanOrEqual( lo, limit ) & Vector512.LessThan( Vector512<long>.Indices, vcount );\n",
+        "        var okHi = Vector512.LessThanOrEqual( hi, limit ) & Vector512.LessThan( Vector512<long>.Indices + Vector512.Create( 8L ), vcount );\n",
+        "        var none = Vector512.Create( long.MaxValue );\n",
+        "        Vector512.ConditionalSelect( okLo, lo, none ).Store( distances );\n",
+        "        Vector512.ConditionalSelect( okHi, hi, none ).Store( distances + 8 );\n",
+        "\n",
+        "        return Bits( okLo, okHi );\n"
+      ]
+    },
+    {
+      "line": 1133,
+      "remove": 4,
+      "insert": [
+        "    // The best-first search computes squared distances in 32/64-bit lanes and keys its queue\n",
+        "    // by (distance << 4) | level. Both are exact while every coordinate in the tree is less\n",
+        "    // than FastRange from the query point (distances stay below 2^59); other queries use\n",
+        "    // NearestExact.\n",
+        "    private const long FastRange = 1L << 29;\n"
+      ]
+    },
+    {
+      "line": 1138,
+      "remove": 3,
+      "insert": [
+        "    // Whether every coordinate in the tree is within FastRange of (x, y). Without inverted\n",
+        "    // rectangles the root's boxes contain all entries, so checking them is enough.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private bool WithinFastRange( int x, int y )\n",
+        "    {\n",
+        "        if ( _hasInverted )\n",
+        "        {\n",
+        "            return false;\n",
+        "        }\n",
+        "\n",
+        "        int* p = Rects( _root );\n",
+        "        var inRange = Vector512.GreaterThan( Vector512.Load( p ), Vector512.Create( ( int ) Math.Max( int.MinValue, x - FastRange ) ) )\n",
+        "                    & Vector512.LessThan( Vector512.Load( p + X1Offset ), Vector512.Create( ( int ) Math.Min( int.MaxValue, x + FastRange ) ) )\n",
+        "                    & Vector512.GreaterThan( Vector512.Load( p + Y0Offset ), Vector512.Create( ( int ) Math.Max( int.MinValue, y - FastRange ) ) )\n",
+        "                    & Vector512.LessThan( Vector512.Load( p + Y1Offset ), Vector512.Create( ( int ) Math.Min( int.MaxValue, y + FastRange ) ) );\n",
+        "\n",
+        "        uint used = UsedSlots( 0xFFFF, _counts[_root] );\n",
+        "\n",
+        "        return (( uint ) inRange.ExtractMostSignificantBits( ) & used) == used;\n",
+        "    }\n",
+        "\n",
+        "    public int Nearest( int x, int y, int k, int[] outIds )\n",
+        "    {\n",
+        "        if ( k <= 0 || _root < 0 )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n",
+        "\n",
+        "        int found;\n",
+        "        if ( !WithinFastRange( x, y ) )\n",
+        "        {\n",
+        "            found = NearestExact( x, y, k, outIds );\n",
+        "        }\n",
+        "        else if ( k == 1 )\n",
+        "        {\n",
+        "            var one = NearestSearch( x, y, new NearestOne { BestDist = long.MaxValue, BestId = int.MaxValue } );\n",
+        "            outIds[0] = one.BestId;\n",
+        "            found = 1;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            found = NearestK( x, y, k, outIds );\n",
+        "        }\n",
+        "\n",
+        "        GC.KeepAlive( this ); // see Insert\n",
+        "\n",
+        "        return found;\n",
+        "    }\n",
+        "\n",
+        "    // Exact nearest neighbours outside the fast range: squared distances need up to 66 bits,\n",
+        "    // so every entry's distance is computed in 128 bits and the entries are sorted by\n",
+        "    // (distance, id). A linear scan; only queries 2^29 or more away from some coordinate in\n",
+        "    // the tree, or trees that held an inverted rectangle since they were last empty, get here.\n",
+        "    private int NearestExact( int px, int py, int k, int[] outIds )\n",
+        "    {\n",
+        "        // Collect every entry with its exact squared distance.\n",
+        "        var all = new (UInt128 Dist, int Id)[_count];\n",
+        "        int n = 0;\n",
+        "        int* stack = stackalloc int[SearchStackCap]; // as in Search: at most 1 + 15 * (MaxHeight - 1)\n",
+        "        int sp = 0;\n",
+        "        stack[sp++] = ((_height - 1) << NodeIdBits) | _root;\n",
+        "        while ( sp > 0 )\n",
+        "        {\n",
+        "            int packed = stack[--sp];\n",
+        "            int node = packed & 0x07FFFFFF;\n",
+        "            int level = packed >> NodeIdBits;\n",
+        "            int cnt = _counts[node];\n",
+        "            int* d = Ids( node );\n",
+        "            if ( level > 0 )\n",
+        "            {\n",
+        "                for ( int i = 0; i < cnt; i++ )\n",
+        "                {\n",
+        "                    stack[sp++] = ((level - 1) << NodeIdBits) | d[i];\n",
+        "                }\n",
+        "\n",
+        "                continue;\n",
+        "            }\n",
+        "\n",
+        "            int* r = Rects( node );\n",
+        "            for ( int i = 0; i < cnt; i++ )\n",
+        "            {\n",
+        "                ulong dx = ( ulong ) Math.Max( 0L, Math.Max( ( long ) r[i] - px, ( long ) px - r[i + X1Offset] ) );\n",
+        "                ulong dy = ( ulong ) Math.Max( 0L, Math.Max( ( long ) r[i + Y0Offset] - py, ( long ) py - r[i + Y1Offset] ) );\n",
+        "                all[n++] = (( UInt128 ) dx * dx + ( UInt128 ) dy * dy, d[i]);\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        // Sort by (distance, id) and report the first k.\n",
+        "        Array.Sort( all, 0, n );\n",
+        "        int found = Math.Min( k, n );\n",
+        "        for ( int i = 0; i < found; i++ )\n",
+        "        {\n",
+        "            outIds[i] = all[i].Id;\n",
+        "        }\n",
+        "\n",
+        "        return found;\n",
+        "    }\n",
+        "\n",
+        "    private int NearestK( int x, int y, int k, int[] outIds )\n",
+        "    {\n",
+        "        // The k best so far, in a max-heap ordered by (distance, id).\n",
+        "        int target = k < _count ? k : _count;\n",
+        "        long* stackDist = stackalloc long[StackResultCap];\n",
+        "        int* stackId = stackalloc int[StackResultCap];\n",
+        "        var many = new NearestMany { Dist = stackDist, Id = stackId, Target = target, WorstDist = long.MaxValue, WorstId = int.MaxValue };\n",
+        "        if ( target > StackResultCap )\n",
+        "        {\n",
+        "            EnsureResCap( target );\n",
+        "            many.Dist = _resDist;\n",
+        "            many.Id = _resId;\n",
+        "        }\n",
+        "\n",
+        "        many = NearestSearch( x, y, many );\n",
+        "\n",
+        "        // Extract from max-heap in reverse to produce ascending (dist, id) order.\n",
+        "        long* resDist = many.Dist;\n",
+        "        int* resId = many.Id;\n",
+        "        int resCount = many.Count;\n",
+        "        int n = resCount;\n",
+        "        for ( int outPos = n - 1; outPos >= 0; outPos-- )\n",
+        "        {\n",
+        "            outIds[outPos] = resId[0];\n",
+        "            int last = --resCount;\n",
+        "            if ( last > 0 )\n",
+        "            {\n",
+        "                ResHeapReplaceRoot( resDist, resId, last, resDist[last], resId[last] );\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        return n;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void PrefetchNode( int node )\n",
+        "    {\n",
+        "        int* p = Rects( node );\n",
+        "        Sse.Prefetch0( p );\n",
+        "        Sse.Prefetch0( p + X1Offset );\n",
+        "        Sse.Prefetch0( p + Y0Offset );\n",
+        "        Sse.Prefetch0( p + Y1Offset );\n",
+        "    }\n",
+        "\n",
+        "    // What the shared best-first search needs from its results. Implemented by structs, so the\n",
+        "    // compiler makes one specialized copy of NearestSearch per kind, with the result state in\n",
+        "    // registers and the calls inlined.\n",
+        "    private interface INearestResults\n",
+        "    {\n",
+        "        // Entries and nodes farther than this cannot improve the results.\n",
+        "        long Cutoff { get; }\n",
+        "\n",
+        "        // Offers an entry, which may already be farther than Cutoff.\n",
+        "        void Offer( long dist, int id );\n",
+        "\n",
+        "        // Nothing can improve the results any more.\n",
+        "        bool Complete { get; }\n",
+        "    }\n",
+        "\n",
+        "    // k = 1: the best entry so far.\n",
+        "    private struct NearestOne : INearestResults\n",
+        "    {\n",
+        "        public long BestDist;\n",
+        "        public int BestId;\n",
+        "\n",
+        "        public long Cutoff\n",
+        "        {\n",
+        "            [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "            get => BestDist;\n",
+        "        }\n",
+        "\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "        public void Offer( long dist, int id )\n",
+        "        {\n",
+        "            // BestDist may have dropped below this candidate's distance.\n",
+        "            if ( dist < BestDist || (dist == BestDist && id < BestId) )\n",
+        "            {\n",
+        "                BestDist = dist;\n",
+        "                BestId = id;\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        // Distance 0 and the smallest possible id.\n",
+        "        public bool Complete\n",
+        "        {\n",
+        "            [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "            get => BestDist == 0 && BestId == int.MinValue;\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    // k > 1: the best Target entries so far, in a max-heap ordered by (distance, id).\n",
+        "    private struct NearestMany : INearestResults\n",
+        "    {\n",
+        "        public long* Dist;\n",
+        "        public int* Id;\n",
+        "        public int Count;\n",
+        "        public int Target;\n",
+        "        public long WorstDist;\n",
+        "        public int WorstId;\n",
+        "\n",
+        "        public long Cutoff\n",
+        "        {\n",
+        "            [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "            get => WorstDist;\n",
+        "        }\n",
+        "\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "        public void Offer( long dist, int id )\n",
+        "        {\n",
+        "            if ( Count < Target )\n",
+        "            {\n",
+        "                int count = Count;\n",
+        "                ResHeapPush( Dist, Id, ref count, dist, id );\n",
+        "                Count = count;\n",
+        "\n",
+        "                if ( count == Target )\n",
+        "                {\n",
+        "                    WorstDist = Dist[0];\n",
+        "                    WorstId = Id[0];\n",
+        "                }\n",
+        "            }\n",
+        "            else if ( dist < WorstDist || (dist == WorstDist && id < WorstId) )\n",
+        "            {\n",
+        "                // (WorstDist may have dropped below this candidate's distance.)\n",
+        "                ResHeapReplaceRoot( Dist, Id, Target, dist, id );\n",
+        "                WorstDist = Dist[0];\n",
+        "                WorstId = Id[0];\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        public bool Complete\n",
+        "        {\n",
+        "            [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "            get => false;\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    // Best-first search: nodes wait in a min-heap keyed by (distance << 4) | level, the nearest\n",
+        "    // child of an internal node is visited directly when no queued node is nearer. On the way\n",
+        "    // down to the first leaf, the other children are only set aside: that leaf gives a cutoff\n",
+        "    // which most of them exceed, so they never enter the heap.\n",
+        "    private T NearestSearch<T>( int px, int py, T results ) where T : struct, INearestResults\n",
+        "    {\n",
+        "        // Room for all deferred children.\n",
+        "        EnsurePqCap( M * (_height + 1) );\n",
+        "\n",
+        "        ulong* deferKey = stackalloc ulong[M * MaxHeight];\n",
+        "        int* deferNode = stackalloc int[M * MaxHeight];\n",
+        "        int deferCount = 0;\n",
+        "        bool deferring = true;\n"
+      ]
+    },
+    {
+      "line": 1146,
+      "remove": 0,
+      "insert": [
+        "        long* distances = stackalloc long[M];\n",
+        "        var queryX = Vector512.Create( px );\n",
+        "        var queryY = Vector512.Create( py );\n"
+      ]
+    },
+    {
+      "line": 1147,
+      "remove": 2,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n",
+        "            // The queue's buffers until it grows; pqLimit keeps room for one node's children.\n",
+        "            ulong* pqKey = _pqKey;\n",
+        "            int* pqNode = _pqNode;\n",
+        "            int pqLimit = _pqCap - M;\n",
+        "            while ( true )\n",
+        "            {\n",
+        "                if ( curDist > results.Cutoff )\n",
+        "                {\n",
+        "                    goto Done;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1150,
+      "remove": 3,
+      "insert": [
+        "                int* r = Rects( cur );\n",
+        "                int* d = Ids( cur );\n",
+        "                uint candidates = ComputeDistances( r, _counts[cur], queryX, queryY, results.Cutoff, distances );\n"
+      ]
+    },
+    {
+      "line": 1154,
+      "remove": 21,
+      "insert": [
+        "                if ( level == 0 )\n",
+        "                {\n",
+        "                    while ( candidates != 0 )\n",
+        "                    {\n",
+        "                        int lane = BitOperations.TrailingZeroCount( candidates );\n",
+        "                        candidates &= candidates - 1;\n",
+        "                        results.Offer( distances[lane], d[lane] );\n",
+        "                    }\n",
+        "\n",
+        "                    if ( results.Complete )\n",
+        "                    {\n",
+        "                        goto Done;\n",
+        "                    }\n",
+        "\n",
+        "                    if ( deferring )\n",
+        "                    {\n",
+        "                        // The first leaf gives a cutoff: queue only the set-aside children within it.\n",
+        "                        deferring = false;\n",
+        "                        long cutoff = results.Cutoff;\n",
+        "                        for ( int i = 0; i < deferCount; i++ )\n",
+        "                        {\n",
+        "                            if ( ( long ) (deferKey[i] >> LevelBits) <= cutoff )\n",
+        "                            {\n",
+        "                                PqPush( pqKey, pqNode, ref pqCount, deferKey[i], deferNode[i] );\n"
+      ]
+    },
+    {
+      "line": 1178,
+      "remove": 3,
+      "insert": []
+    },
+    {
+      "line": 1182,
+      "remove": 10,
+      "insert": [
+        "                else if ( candidates != 0 )\n",
+        "                {\n",
+        "                    if ( !deferring && pqCount > pqLimit )\n",
+        "                    {\n",
+        "                        break;\n",
+        "                    }\n",
+        "\n",
+        "                    ulong childLevel = ( ulong ) (level - 1);\n",
+        "\n",
+        "                    // The nearest child (the first on ties) is visited next; the others are queued.\n",
+        "                    // A scalar scan: its branches are predicted well enough, and unlike a vector\n",
+        "                    // reduction it lets the next node's loads start early.\n",
+        "                    int nearest = BitOperations.TrailingZeroCount( candidates );\n",
+        "                    long nearestDist = distances[nearest];\n",
+        "                    for ( uint m = candidates & (candidates - 1); m != 0; m &= m - 1 )\n",
+        "                    {\n",
+        "                        int lane = BitOperations.TrailingZeroCount( m );\n",
+        "                        long dist = distances[lane];\n",
+        "                        int other = lane;\n",
+        "                        if ( dist < nearestDist )\n",
+        "                        {\n",
+        "                            other = nearest;\n",
+        "                            nearest = lane;\n",
+        "                            (dist, nearestDist) = (nearestDist, dist);\n",
+        "                        }\n",
+        "\n",
+        "                        ulong key = (( ulong ) dist << LevelBits) | childLevel;\n",
+        "                        if ( deferring )\n",
+        "                        {\n",
+        "                            deferKey[deferCount] = key;\n",
+        "                            deferNode[deferCount++] = d[other];\n",
+        "                        }\n",
+        "                        else\n",
+        "                        {\n",
+        "                            PqPush( pqKey, pqNode, ref pqCount, key, d[other] );\n",
+        "                        }\n",
+        "                    }\n",
+        "\n",
+        "                    ulong nearestKey = (( ulong ) nearestDist << LevelBits) | childLevel;\n",
+        "                    if ( deferring || pqCount == 0 || nearestKey <= pqKey[0] )\n",
+        "                    {\n",
+        "                        cur = d[nearest];\n",
+        "                        curDist = nearestDist;\n",
+        "                        level = ( int ) childLevel;\n",
+        "                        continue;\n",
+        "                    }\n",
+        "\n",
+        "                    PqPush( pqKey, pqNode, ref pqCount, nearestKey, d[nearest] );\n"
+      ]
+    },
+    {
+      "line": 1194,
+      "remove": 34,
+      "insert": [
+        "                if ( pqCount == 0 )\n",
+        "                {\n",
+        "                    goto Done;\n"
+      ]
+    },
+    {
+      "line": 1230,
+      "remove": 9,
+      "insert": [
+        "                PqPop( pqKey, pqNode, ref pqCount, out ulong nextKey, out cur );\n",
+        "                curDist = ( long ) (nextKey >> LevelBits);\n",
+        "                level = ( int ) (nextKey & 0xF);\n",
+        "\n",
+        "                // The new head of the queue is likely visited soon: start loading its boxes.\n",
+        "                if ( Sse.IsSupported && pqCount > 0 )\n",
+        "                {\n",
+        "                    PrefetchNode( pqNode[0] );\n"
+      ]
+    },
+    {
+      "line": 1240,
+      "remove": 0,
+      "insert": [
+        "            }\n"
+      ]
+    },
+    {
+      "line": 1241,
+      "remove": 5,
+      "insert": [
+        "            // The queue may need room for a node's children: grow it outside the search loop.\n",
+        "            EnsurePqCap( pqCount + 2 * M );\n"
+      ]
+    },
+    {
+      "line": 1248,
+      "remove": 2,
+      "insert": [
+        "    Done:\n",
+        "        return results;\n"
+      ]
+    },
+    {
+      "line": 1252,
+      "remove": 2,
+      "insert": [
+        "    // The results are a binary max-heap ordered by (distance, id): the root is the worst one.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ResHeapPush( long* dists, int* ids, ref int count, long dist, int id )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 1255,
+      "remove": 1,
+      "insert": [
+        "        while ( i > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1258,
+      "remove": 1,
+      "insert": [
+        "            if ( dist < pd || (dist == pd && id <= ids[parent]) )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1263,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1267,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ResHeapReplaceRoot( long* dists, int* ids, int count, long dist, int id )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 1270,
+      "remove": 1,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1272,
+      "remove": 1,
+      "insert": [
+        "            if ( left >= count )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1277,
+      "remove": 1,
+      "insert": [
+        "            if ( right < count )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1280,
+      "remove": 1,
+      "insert": [
+        "                if ( rd > bd || (rd == bd && ri > bi) )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1286,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            if ( dist > bd || (dist == bd && id >= bi) )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1291,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1294,
+      "remove": 148,
+      "insert": []
+    }
+  ]
+}

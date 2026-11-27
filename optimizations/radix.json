@@ -1,0 +1,4298 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/radix/solutions/gemini-4-neon_high/csharp/RadixTree.cs",
+  "source_sha256": "22e0156e95cabd6213667ad473de36d5b4e06d18cc66401a4f2d5692918c1f1f",
+  "result_sha256": "e0b7a138b640c6497802aa7b725011a6fd2a9eb7a4bc7299b9a858f85a3592b8",
+  "hunks": [
+    {
+      "line": 1,
+      "remove": 0,
+      "insert": [
+        "#nullable enable\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 2,
+      "remove": 0,
+      "insert": [
+        "using System.Diagnostics;\n"
+      ]
+    },
+    {
+      "line": 5,
+      "remove": 0,
+      "insert": [
+        "using System.Runtime.Intrinsics;\n",
+        "using System.Runtime.Intrinsics.X86;\n"
+      ]
+    },
+    {
+      "line": 7,
+      "remove": 1,
+      "insert": [
+        "public sealed unsafe class RadixTree\n",
+        "{\n"
+      ]
+    },
+    {
+      "line": 9,
+      "remove": 6,
+      "insert": [
+        "    //   bit 31 clear: a node, at _arena + handle * 32 (all nodes live in one arena, so no table lookup)\n",
+        "    //   bit 31 set (ValueLeaf): a value leaf, bits 0..30 index _vals (see \"value leaves\" below)\n",
+        "    // NoHandle also has bit 31 set, so test for NoHandle before testing ValueLeaf.\n",
+        "    private const uint NoHandle = 0xFFFF_FFFFu;\n",
+        "    private const uint ValueLeaf = 0x8000_0000u;\n",
+        "    private const uint ValueMask = 0x7FFF_FFFFu;\n",
+        "    private const int FirstNodeChunkBytes = 4096; // first chunk of each node kind (Node256 starts at four nodes, 4608 B)\n",
+        "    private const nuint MaxChunkBytes = 1u << 18; // each kind's chunks, carved from the arena, grow to 256 KB\n",
+        "    private const ulong MaxArenaBytes = ( ulong ) ValueMask << 5; // keeps every node handle below ValueLeaf\n",
+        "\n",
+        "    // Longest key Insert accepts: LabelLen is a byte, and the Insert/Remove path buffers hold 256 entries\n",
+        "    // (one per edge of a key, plus the root). Lookups accept keys of any length.\n",
+        "    private const int MaxKeyLength = 255;\n",
+        "    private const int PathCapacity = 256;\n",
+        "\n",
+        "    // Most keys a tree holds: Count is an int, and the value-slot reserve below must always fit in ValueMask slots.\n",
+        "    private const int DefaultMaxCount = int.MaxValue - 2;\n",
+        "\n",
+        "    // Insert and Remove first reserve everything they may allocate (EnsureRoom): arena room for one new\n",
+        "    // chunk per node kind, ValueReserve value slots and ExtReserve external labels of every size class.\n",
+        "    // An operation allocates at most one node per kind, two value leaves and three labels, so once the\n",
+        "    // reserve is in place nothing it allocates can fail: it either fails before it changes the tree, or\n",
+        "    // completes. Running out of a reserve mid-operation is a bug and stops the process (ReserveViolated).\n",
+        "    private const uint ValueReserve = 2;\n",
+        "    private const int ExtReserve = 3;\n",
+        "\n",
+        "#if RADIX_TEST_HOOKS\n",
+        "    // Test builds only: FailGrowthAfter = n makes the (n+1)-th storage growth from now throw, and MaxCount\n",
+        "    // can be lowered to test the key limit.\n",
+        "    internal static int FailGrowthAfter = -1;\n",
+        "    internal static int MaxCount = DefaultMaxCount;\n",
+        "\n",
+        "    private static void InjectGrowthFailure( )\n",
+        "    {\n",
+        "        if ( FailGrowthAfter >= 0 && FailGrowthAfter-- == 0 )\n",
+        "        {\n",
+        "            throw new OutOfMemoryException( \"injected allocation failure\" );\n",
+        "        }\n",
+        "    }\n",
+        "#else\n",
+        "    private const int MaxCount = DefaultMaxCount;\n",
+        "#endif\n"
+      ]
+    },
+    {
+      "line": 17,
+      "remove": 6,
+      "insert": [
+        "    private const byte KindLeaf = 0;    // 32 B  (stride32 = 1),  inline label <= 16 B, 0 children\n",
+        "    private const byte KindNode8 = 1;   // 64 B  (stride32 = 2),  inline label <= 8 B,  1..8 children\n",
+        "    private const byte KindNode16 = 2;  // 128 B (stride32 = 4),  inline label <= 32 B, 1..16 children\n",
+        "    private const byte KindNode48 = 3;  // 512 B (stride32 = 16), inline label <= 8 B,  1..48 children\n",
+        "    private const byte KindNode256 = 4; // 1152B (stride32 = 36), inline label <= 80 B, 1..256 children\n",
+        "    private const byte KindMask = 0x07;\n",
+        "\n",
+        "    // A node is demoted to the next smaller kind once its child count drops to this. Each is below the smaller\n",
+        "    // kind's capacity, so a node near the boundary does not change kind on every insert and remove.\n",
+        "    private const int Node16DemoteAt = 6;\n",
+        "    private const int Node48DemoteAt = 12;\n",
+        "    private const int Node256DemoteAt = 36;\n"
+      ]
+    },
+    {
+      "line": 25,
+      "remove": 2,
+      "insert": [
+        "    private const byte ExtLabelFlag = 0x40;\n",
+        "    private const byte HasValueFlag = 0x80;\n"
+      ]
+    },
+    {
+      "line": 34,
+      "remove": 10,
+      "insert": [
+        "    private const int LabelOffset = 16;\n",
+        "    private const int Node8KeysOffset = 24;\n",
+        "    private const int Node8ChildrenOffset = 32;\n",
+        "    private const int Node16KeysOffset = 48;\n",
+        "    private const int Node16ChildrenOffset = 64;\n",
+        "    private const int Node48UsedMaskOffset = 24;\n",
+        "    private const int Node48BitmapOffset = 32;\n",
+        "    private const int Node48ChildrenOffset = 64;\n",
+        "    private const int Node48IndexOffset = 256;\n",
+        "    private const int Node256BitmapOffset = 96;\n",
+        "    private const int Node256ChildrenOffset = 128;\n"
+      ]
+    },
+    {
+      "line": 45,
+      "remove": 3,
+      "insert": [
+        "    private const ulong SwarLow = 0x0101_0101_0101_0101UL;\n",
+        "    private const ulong SwarHigh = 0x8080_8080_8080_8080UL;\n",
+        "    private const ulong AllOnes = 0xFFFF_FFFF_FFFF_FFFFUL;\n"
+      ]
+    },
+    {
+      "line": 49,
+      "remove": 7,
+      "insert": [
+        "    [StructLayout( LayoutKind.Explicit, Size = 16 )]\n",
+        "    private struct NodeHeader\n",
+        "    {\n",
+        "        [FieldOffset( 0 )] public int SubtreeCount;\n",
+        "        [FieldOffset( 4 )] public ushort ChildCount;\n",
+        "        [FieldOffset( 6 )] public byte LabelLen;\n",
+        "        [FieldOffset( 7 )] public byte Meta;\n",
+        "        [FieldOffset( 8 )] public long Value;\n"
+      ]
+    },
+    {
+      "line": 58,
+      "remove": 1,
+      "insert": [
+        "    // Each kind bump-allocates from its current chunk of the arena: units [BumpOff32, BumpLimit32).\n",
+        "    private struct NodePool\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 60,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 66,
+      "remove": 1,
+      "insert": [
+        "    private struct ExtPool\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 68,
+      "remove": 0,
+      "insert": [
+        "        public int FreeCount;\n"
+      ]
+    },
+    {
+      "line": 74,
+      "remove": 1,
+      "insert": [
+        "    private byte* _arena; // 128-byte aligned origin inside _arenaBlock\n"
+      ]
+    },
+    {
+      "line": 76,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "    // The arena only moves in GrowArena, which runs at the start of Insert and Remove, so node pointers\n",
+        "    // stay valid for the rest of an operation. _arenaReserve is the sum of the pools' next chunk sizes:\n",
+        "    // an operation allocates at most one node per kind, so it never needs more fresh arena than that.\n",
+        "    private byte* _arenaBlock;\n",
+        "    private nuint _arenaUsed;\n",
+        "    private nuint _arenaCap;\n",
+        "    private nuint _arenaReserve;\n",
+        "\n",
+        "    // Value leaves (one long each); free slots form a list through _valsFree.\n",
+        "    private long* _vals;\n",
+        "    private uint _valsLen;\n",
+        "    private uint _valsCap;\n",
+        "    private uint _valsFree;\n"
+      ]
+    },
+    {
+      "line": 86,
+      "remove": 1,
+      "insert": [
+        "    // 4 external label pools (32B, 64B, 128B, 256B). _extSlack is a lower bound, over the four pools, of the\n",
+        "    // labels each can hand out without allocating memory (free slots plus room in its current chunk).\n",
+        "    private int _extSlack;\n"
+      ]
+    },
+    {
+      "line": 95,
+      "remove": 4,
+      "insert": [
+        "    public RadixTree( )\n",
+        "    {\n",
+        "        _valsFree = NoHandle;\n"
+      ]
+    },
+    {
+      "line": 100,
+      "remove": 5,
+      "insert": [
+        "        _pool0.FreeHead = NoHandle;\n",
+        "        _pool0.NextChunkBytes = FirstNodeChunkBytes;\n",
+        "        _pool1.FreeHead = NoHandle;\n",
+        "        _pool1.NextChunkBytes = FirstNodeChunkBytes;\n",
+        "        _pool2.FreeHead = NoHandle;\n",
+        "        _pool2.NextChunkBytes = FirstNodeChunkBytes;\n",
+        "        _pool3.FreeHead = NoHandle;\n",
+        "        _pool3.NextChunkBytes = FirstNodeChunkBytes;\n",
+        "        _pool4.FreeHead = NoHandle;\n",
+        "        _pool4.NextChunkBytes = 4 * 1152; // 4608 (multiple of 128)\n",
+        "\n",
+        "        _arenaReserve = _pool0.NextChunkBytes + _pool1.NextChunkBytes + _pool2.NextChunkBytes\n",
+        "                      + _pool3.NextChunkBytes + _pool4.NextChunkBytes;\n",
+        "\n",
+        "        GrowArena( ); // the values and labels are reserved by the first Insert or Remove\n"
+      ]
+    },
+    {
+      "line": 109,
+      "remove": 4,
+      "insert": [
+        "\n",
+        "        // First label chunks hold 4 labels each and double from there, so small trees stay small.\n",
+        "        _ext0.NextChunkBytes = 4 * 32;\n",
+        "        _ext1.NextChunkBytes = 4 * 64;\n",
+        "        _ext2.NextChunkBytes = 4 * 128;\n",
+        "        _ext3.NextChunkBytes = 4 * 256;\n"
+      ]
+    },
+    {
+      "line": 115,
+      "remove": 1,
+      "insert": [
+        "        _rootHandle = AllocNode( KindLeaf, out NodeHeader* root );\n"
+      ]
+    },
+    {
+      "line": 119,
+      "remove": 1,
+      "insert": [
+        "        root->Meta = KindLeaf;\n"
+      ]
+    },
+    {
+      "line": 123,
+      "remove": 6,
+      "insert": [
+        "    ~RadixTree( )\n",
+        "    {\n",
+        "        if ( _arenaBlock != null )\n",
+        "        {\n",
+        "            NativeMemory.Free( _arenaBlock );\n",
+        "            _arenaBlock = null;\n",
+        "            _arena = null;\n",
+        "        }\n",
+        "\n",
+        "        if ( _vals != null )\n",
+        "        {\n",
+        "            NativeMemory.Free( _vals );\n",
+        "            _vals = null;\n",
+        "        }\n",
+        "\n",
+        "        byte** extChunks = _extChunks;\n",
+        "        if ( extChunks != null )\n",
+        "        {\n",
+        "            int count = _extChunkCount;\n",
+        "            for ( int i = 0; i < count; i++ )\n",
+        "            {\n",
+        "                NativeMemory.Free( extChunks[i] );\n"
+      ]
+    },
+    {
+      "line": 130,
+      "remove": 11,
+      "insert": [
+        "\n",
+        "            NativeMemory.Free( extChunks );\n"
+      ]
+    },
+    {
+      "line": 146,
+      "remove": 1,
+      "insert": [
+        "    public int Count => Done( GetPtr( _arena, _rootHandle )->SubtreeCount );\n",
+        "\n",
+        "    // Every public method that reads native memory returns through Done. The finalizer frees that memory,\n",
+        "    // so the tree must stay reachable until the method is finished with its pointers, even when the\n",
+        "    // caller's last use of the tree is this call.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private T Done<T>( T result )\n",
+        "    {\n",
+        "        GC.KeepAlive( this );\n",
+        "\n",
+        "        return result;\n",
+        "    }\n"
+      ]
+    },
+    {
+      "line": 150,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static NodeHeader* GetPtr( byte* arena, uint handle )\n",
+        "    {\n",
+        "        return ( NodeHeader* ) (arena + (( nuint ) handle << 5));\n"
+      ]
+    },
+    {
+      "line": 155,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static byte* GetLabelPtr( NodeHeader* node, byte meta )\n",
+        "    {\n",
+        "        byte* inlinePtr = ( byte* ) node + LabelOffset;\n",
+        "\n",
+        "        return (meta & ExtLabelFlag) == 0 ? inlinePtr : *( byte** ) inlinePtr;\n"
+      ]
+    },
+    {
+      "line": 161,
+      "remove": 7,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int InlineCap( int kind )\n",
+        "    {\n",
+        "        return kind switch\n",
+        "        {\n",
+        "            KindLeaf => 16,\n",
+        "            KindNode8 => 8,\n",
+        "            KindNode16 => 32,\n",
+        "            KindNode48 => 8,\n"
+      ]
+    },
+    {
+      "line": 172,
+      "remove": 7,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint Stride32( int kind )\n",
+        "    {\n",
+        "        return kind switch\n",
+        "        {\n",
+        "            KindLeaf => 1u,\n",
+        "            KindNode8 => 2u,\n",
+        "            KindNode16 => 4u,\n",
+        "            KindNode48 => 16u,\n"
+      ]
+    },
+    {
+      "line": 183,
+      "remove": 8,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private ref NodePool GetNodePool( int kind )\n",
+        "    {\n",
+        "        switch ( kind )\n",
+        "        {\n",
+        "            case KindLeaf:\n",
+        "                return ref _pool0;\n",
+        "            case KindNode8:\n",
+        "                return ref _pool1;\n",
+        "            case KindNode16:\n",
+        "                return ref _pool2;\n",
+        "            case KindNode48:\n",
+        "                return ref _pool3;\n",
+        "            default:\n",
+        "                return ref _pool4;\n"
+      ]
+    },
+    {
+      "line": 194,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private uint AllocNode( int kind, out NodeHeader* ptr )\n",
+        "    {\n",
+        "        ref NodePool pool = ref GetNodePool( kind );\n"
+      ]
+    },
+    {
+      "line": 198,
+      "remove": 3,
+      "insert": [
+        "        if ( free != NoHandle )\n",
+        "        {\n",
+        "            NodeHeader* p = GetPtr( _arena, free );\n",
+        "            pool.FreeHead = *( uint* ) p;\n"
+      ]
+    },
+    {
+      "line": 202,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 204,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 205,
+      "remove": 5,
+      "insert": [
+        "        if ( off < pool.BumpLimit32 )\n",
+        "        {\n",
+        "            pool.BumpOff32 = off + Stride32( kind );\n",
+        "            ptr = GetPtr( _arena, off );\n",
+        "\n",
+        "            return off;\n"
+      ]
+    },
+    {
+      "line": 211,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return AllocNodeSlow( kind, ref pool, out ptr );\n"
+      ]
+    },
+    {
+      "line": 214,
+      "remove": 9,
+      "insert": [
+        "    // Starts a new chunk for one kind. Never moves the arena (see EnsureRoom).\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private uint AllocNodeSlow( int kind, ref NodePool pool, out NodeHeader* ptr )\n",
+        "    {\n",
+        "        nuint chunkBytes = pool.NextChunkBytes;\n",
+        "        if ( _arenaCap - _arenaUsed < chunkBytes )\n",
+        "        {\n",
+        "            ReserveViolated( );\n"
+      ]
+    },
+    {
+      "line": 224,
+      "remove": 4,
+      "insert": []
+    },
+    {
+      "line": 229,
+      "remove": 5,
+      "insert": [
+        "        uint start32 = ( uint ) (_arenaUsed >> 5);\n",
+        "        _arenaUsed += chunkBytes;\n"
+      ]
+    },
+    {
+      "line": 235,
+      "remove": 2,
+      "insert": [
+        "        pool.BumpOff32 = start32 + Stride32( kind );\n",
+        "        pool.BumpLimit32 = start32 + ( uint ) (chunkBytes >> 5);\n",
+        "\n",
+        "        // Double the next chunk up to 256 KB, rounded down to whole nodes (Node256 is 1152 B). Every\n",
+        "        // size stays a multiple of 128, so chunks, and the Node16s in them, stay 128-byte aligned.\n",
+        "        nuint nodeBytes = ( nuint ) Stride32( kind ) << 5;\n",
+        "        nuint maxBytes = MaxChunkBytes / nodeBytes * nodeBytes;\n"
+      ]
+    },
+    {
+      "line": 238,
+      "remove": 1,
+      "insert": [
+        "        if ( next > maxBytes )\n",
+        "        {\n",
+        "            next = maxBytes;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 240,
+      "remove": 2,
+      "insert": [
+        "        _arenaReserve += next - chunkBytes;\n",
+        "        pool.NextChunkBytes = next;\n",
+        "\n",
+        "        ptr = GetPtr( _arena, start32 );\n",
+        "\n",
+        "        return start32;\n"
+      ]
+    },
+    {
+      "line": 244,
+      "remove": 4,
+      "insert": [
+        "    // Called first in Insert and Remove: puts the reserve in place (see ValueReserve). Only this can\n",
+        "    // throw for lack of memory, before the operation changes anything.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void EnsureRoom( )\n",
+        "    {\n",
+        "        if ( _arenaCap - _arenaUsed < _arenaReserve || _valsCap - _valsLen < ValueReserve || _extSlack < ExtReserve )\n",
+        "        {\n",
+        "            Reserve( );\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void Reserve( )\n",
+        "    {\n",
+        "        if ( _arenaCap - _arenaUsed < _arenaReserve )\n",
+        "        {\n",
+        "            GrowArena( );\n",
+        "        }\n",
+        "\n",
+        "        if ( _valsCap - _valsLen < ValueReserve )\n",
+        "        {\n",
+        "            GrowValues( );\n",
+        "        }\n",
+        "\n",
+        "        if ( _extSlack < ExtReserve )\n",
+        "        {\n",
+        "            RefillExtPools( );\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    // An operation needed more than was reserved for it: a bug. The tree may be half-updated, so do not\n",
+        "    // let a caller catch an exception and go on using it.\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private static void ReserveViolated( )\n",
+        "    {\n",
+        "        Environment.FailFast( \"RadixTree: allocation reserve exceeded (internal invariant violated)\" );\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowArena( )\n",
+        "    {\n",
+        "#if RADIX_TEST_HOOKS\n",
+        "        InjectGrowthFailure( );\n",
+        "#endif\n",
+        "\n",
+        "        // Sizes in ulong, so the doubling cannot wrap where nuint is 32 bits.\n",
+        "        ulong used = _arenaUsed;\n",
+        "        ulong need = _arenaReserve;\n",
+        "        ulong want = _arenaCap < 16384 ? 16384UL : ( ulong ) _arenaCap * 2;\n",
+        "        while ( want - used < need && want < MaxArenaBytes )\n",
+        "        {\n",
+        "            want *= 2;\n",
+        "        }\n",
+        "\n",
+        "        if ( want > MaxArenaBytes )\n",
+        "        {\n",
+        "            want = MaxArenaBytes;\n",
+        "        }\n",
+        "\n",
+        "        if ( want - used < need || want + 128 > ( ulong ) nuint.MaxValue )\n",
+        "        {\n",
+        "            throw new OutOfMemoryException( \"radix tree arena is full\" );\n",
+        "        }\n",
+        "\n",
+        "        nuint cap = ( nuint ) want;\n",
+        "        nuint oldShift = ( nuint ) (_arena - _arenaBlock);\n",
+        "        byte* block = ( byte* ) NativeMemory.Realloc( _arenaBlock, cap + 128 );\n",
+        "        byte* origin = ( byte* ) ((( nuint ) block + 127) & ~( nuint ) 127);\n",
+        "        nuint shift = ( nuint ) (origin - block);\n",
+        "        if ( _arenaBlock != null && shift != oldShift )\n",
+        "        {\n",
+        "            // Realloc kept the bytes but not the 128-byte alignment of the origin: move them.\n",
+        "            Buffer.MemoryCopy( block + oldShift, origin, cap, _arenaUsed );\n",
+        "        }\n",
+        "\n",
+        "        _arenaBlock = block;\n",
+        "        _arena = origin;\n",
+        "        _arenaCap = cap;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeNodeStructOnly( int kind, uint handle, NodeHeader* ptr )\n",
+        "    {\n",
+        "        ref NodePool pool = ref GetNodePool( kind );\n",
+        "        *( uint* ) ptr = pool.FreeHead;\n"
+      ]
+    },
+    {
+      "line": 251,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeNodeFull( uint handle, NodeHeader* ptr )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 254,
+      "remove": 2,
+      "insert": [
+        "        if ( (meta & ExtLabelFlag) != 0 )\n",
+        "        {\n",
+        "            FreeExtLabel( *( byte** ) (( byte* ) ptr + LabelOffset), ptr->LabelLen );\n"
+      ]
+    },
+    {
+      "line": 257,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        FreeNodeStructOnly( meta & KindMask, handle, ptr );\n"
+      ]
+    },
+    {
+      "line": 260,
+      "remove": 5,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int ExtClass( int len )\n",
+        "    {\n",
+        "        if ( len <= 32 )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n",
+        "\n",
+        "        if ( len <= 64 )\n",
+        "        {\n",
+        "            return 1;\n",
+        "        }\n",
+        "\n",
+        "        if ( len <= 128 )\n",
+        "        {\n",
+        "            return 2;\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 268,
+      "remove": 7,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private ref ExtPool GetExtPool( int cls )\n",
+        "    {\n",
+        "        switch ( cls )\n",
+        "        {\n",
+        "            case 0:\n",
+        "                return ref _ext0;\n",
+        "            case 1:\n",
+        "                return ref _ext1;\n",
+        "            case 2:\n",
+        "                return ref _ext2;\n",
+        "            default:\n",
+        "                return ref _ext3;\n"
+      ]
+    },
+    {
+      "line": 278,
+      "remove": 4,
+      "insert": [
+        "    // Takes a label from the reserve (see ExtReserve): never allocates memory.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private byte* AllocExtLabel( int len )\n",
+        "    {\n",
+        "        int cls = ExtClass( len );\n",
+        "        ref ExtPool pool = ref GetExtPool( cls );\n",
+        "        _extSlack--;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 283,
+      "remove": 2,
+      "insert": [
+        "        if ( free != null )\n",
+        "        {\n",
+        "            pool.FreeHead = *( byte** ) free;\n",
+        "            pool.FreeCount--;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 287,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 288,
+      "remove": 3,
+      "insert": [
+        "        if ( bump >= pool.BumpEnd )\n",
+        "        {\n",
+        "            ReserveViolated( );\n"
+      ]
+    },
+    {
+      "line": 292,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        pool.BumpPtr = bump + (32 << cls);\n",
+        "\n",
+        "        return bump;\n"
+      ]
+    },
+    {
+      "line": 295,
+      "remove": 3,
+      "insert": [
+        "    // Gives every label pool room for ExtReserve labels, allocating new chunks where needed.\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void RefillExtPools( )\n",
+        "    {\n",
+        "        int slack = int.MaxValue;\n",
+        "        for ( int cls = 0; cls < 4; cls++ )\n",
+        "        {\n",
+        "            ref ExtPool pool = ref GetExtPool( cls );\n",
+        "            int slotBytes = 32 << cls;\n",
+        "            if ( pool.FreeCount + ( int ) ((pool.BumpEnd - pool.BumpPtr) / slotBytes) < ExtReserve )\n",
+        "            {\n",
+        "                // Keep what is left of the current chunk on the free list, then start a new chunk.\n",
+        "                for ( byte* p = pool.BumpPtr; p < pool.BumpEnd; p += slotBytes )\n",
+        "                {\n",
+        "                    *( byte** ) p = pool.FreeHead;\n",
+        "                    pool.FreeHead = p;\n",
+        "                    pool.FreeCount++;\n",
+        "                }\n",
+        "\n",
+        "                pool.BumpPtr = pool.BumpEnd;\n",
+        "                AddExtChunk( ref pool );\n",
+        "            }\n",
+        "\n",
+        "            int available = pool.FreeCount + ( int ) ((pool.BumpEnd - pool.BumpPtr) / slotBytes);\n",
+        "            if ( available < slack )\n",
+        "            {\n",
+        "                slack = available;\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        _extSlack = slack;\n",
+        "    }\n",
+        "\n",
+        "    private void AddExtChunk( ref ExtPool pool )\n",
+        "    {\n",
+        "#if RADIX_TEST_HOOKS\n",
+        "        InjectGrowthFailure( );\n",
+        "#endif\n",
+        "\n",
+        "        if ( _extChunkCount == _extChunkCap )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 299,
+      "remove": 4,
+      "insert": [
+        "            byte** newArr = ( byte** ) NativeMemory.Alloc( ( nuint ) newCap * ( nuint ) sizeof( byte* ) );\n",
+        "            if ( _extChunks != null )\n",
+        "            {\n",
+        "                Buffer.MemoryCopy( _extChunks, newArr, ( nuint ) newCap * ( nuint ) sizeof( byte* ), ( nuint ) _extChunkCount * ( nuint ) sizeof( byte* ) );\n",
+        "                NativeMemory.Free( _extChunks );\n"
+      ]
+    },
+    {
+      "line": 304,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 307,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 308,
+      "remove": 1,
+      "insert": [
+        "        byte* mem = ( byte* ) NativeMemory.Alloc( chunkBytes );\n"
+      ]
+    },
+    {
+      "line": 310,
+      "remove": 3,
+      "insert": [
+        "        pool.BumpPtr = mem;\n"
+      ]
+    },
+    {
+      "line": 316,
+      "remove": 2,
+      "insert": [
+        "        pool.NextChunkBytes = next <= MaxChunkBytes ? next : MaxChunkBytes;\n"
+      ]
+    },
+    {
+      "line": 320,
+      "remove": 5,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeExtLabel( byte* buf, int len )\n",
+        "    {\n",
+        "        int cls = ExtClass( len );\n",
+        "        ref ExtPool pool = ref GetExtPool( cls );\n",
+        "        *( byte** ) buf = pool.FreeHead;\n"
+      ]
+    },
+    {
+      "line": 326,
+      "remove": 0,
+      "insert": [
+        "        pool.FreeCount++;\n",
+        "    }\n",
+        "\n",
+        "    // ------------------------------------------------------------ value leaves\n",
+        "    //\n",
+        "    // Most leaves have a label of just their edge byte (the byte the parent already matched).\n",
+        "    // Such a leaf is stored as a bare value in _vals, and its handle has ValueLeaf set, so a parent\n",
+        "    // knows the child is a leaf, and its label, without loading it.\n",
+        "\n",
+        "    // True for a node in the arena; false for NoHandle and for value leaves (both have bit 31 set).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static bool IsNode( uint handle ) => ( int ) handle >= 0;\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static bool IsValueLeaf( uint handle ) => ( int ) handle < 0 && handle != NoHandle;\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private uint AllocValueLeaf( long value )\n",
+        "    {\n",
+        "        uint idx = _valsFree;\n",
+        "        if ( idx != NoHandle )\n",
+        "        {\n",
+        "            _valsFree = ( uint ) _vals[idx];\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            if ( _valsLen == _valsCap )\n",
+        "            {\n",
+        "                ReserveViolated( ); // EnsureRoom keeps ValueReserve slots\n",
+        "            }\n",
+        "\n",
+        "            idx = _valsLen++;\n",
+        "        }\n",
+        "\n",
+        "        _vals[idx] = value;\n",
+        "\n",
+        "        return idx | ValueLeaf;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowValues( )\n",
+        "    {\n",
+        "#if RADIX_TEST_HOOKS\n",
+        "        InjectGrowthFailure( );\n",
+        "#endif\n",
+        "\n",
+        "        // Index ValueMask would make the handle equal NoHandle, so at most ValueMask slots (0 .. ValueMask - 1).\n",
+        "        ulong cap = _valsCap == 0 ? 1024UL : ( ulong ) _valsCap * 2;\n",
+        "        if ( cap > ValueMask )\n",
+        "        {\n",
+        "            cap = ValueMask;\n",
+        "        }\n",
+        "\n",
+        "        ulong bytes = cap * sizeof( long );\n",
+        "        if ( cap <= _valsCap || bytes > ( ulong ) nuint.MaxValue )\n",
+        "        {\n",
+        "            throw new OutOfMemoryException( \"too many leaves\" );\n",
+        "        }\n",
+        "\n",
+        "        _vals = ( long* ) NativeMemory.Realloc( _vals, ( nuint ) bytes );\n",
+        "        _valsCap = ( uint ) cap;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeValueLeaf( uint handle )\n",
+        "    {\n",
+        "        uint idx = handle & ValueMask;\n",
+        "        _vals[idx] = _valsFree; // free slots hold the next free index\n",
+        "        _valsFree = idx;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private static void ThrowKeyTooLong( )\n",
+        "    {\n",
+        "        throw new ArgumentException( \"RadixTree keys are at most \" + MaxKeyLength + \" bytes long\", \"key\" );\n",
+        "    }\n",
+        "\n",
+        "    // Creates the leaf for the key bytes src[0..len-1] (len >= 1, src[0] is the edge byte).\n",
+        "    private uint NewLeaf( byte* src, int len, long value )\n",
+        "    {\n",
+        "        if ( len == 1 )\n",
+        "        {\n",
+        "            return AllocValueLeaf( value );\n",
+        "        }\n",
+        "\n",
+        "        uint h = AllocNode( KindLeaf, out NodeHeader* leaf );\n",
+        "        leaf->SubtreeCount = 1;\n",
+        "        leaf->ChildCount = 0;\n",
+        "        leaf->Meta = ( byte ) (KindLeaf | HasValueFlag);\n",
+        "        leaf->Value = value;\n",
+        "        InitLabel( leaf, KindLeaf, src, len );\n",
+        "\n",
+        "        return h;\n",
+        "    }\n",
+        "\n",
+        "    // Replaces a (non-root) leaf whose label is only its edge byte with a value leaf.\n",
+        "    private uint ToValueLeaf( uint handle, NodeHeader* leaf )\n",
+        "    {\n",
+        "        uint v = AllocValueLeaf( leaf->Value );\n",
+        "        FreeNodeFull( handle, leaf );\n",
+        "\n",
+        "        return v;\n",
+        "    }\n",
+        "\n",
+        "    // Merges a non-root Node8 with one child and no key into that child: the child's label gets the\n",
+        "    // node's label in front. Returns the merged child's handle (a value leaf becomes a regular leaf).\n",
+        "    private uint MergeIntoChild( uint nodeHandle, NodeHeader* node )\n",
+        "    {\n",
+        "        // A node with one child is always a Node8 (a Node16 is demoted at 6 children).\n",
+        "        Debug.Assert( (node->Meta & KindMask) == KindNode8 && node->ChildCount == 1 && node->LabelLen >= 1 );\n",
+        "\n",
+        "        uint child = (( uint* ) (( byte* ) node + Node8ChildrenOffset))[0];\n",
+        "        byte* label = GetLabelPtr( node, node->Meta );\n",
+        "        int len = node->LabelLen;\n",
+        "        if ( IsNode( child ) )\n",
+        "        {\n",
+        "            PrependLabel( GetPtr( _arena, child ), label, len );\n",
+        "            FreeNodeFull( nodeHandle, node );\n",
+        "\n",
+        "            return child;\n",
+        "        }\n",
+        "\n",
+        "        byte* merged = stackalloc byte[256];\n",
+        "        CopyBytes( label, merged, len );\n",
+        "        merged[len] = (( byte* ) node + Node8KeysOffset)[0];\n",
+        "\n",
+        "        // Allocate the merged leaf before freeing anything, so a failed allocation changes nothing.\n",
+        "        uint h = NewLeaf( merged, len + 1, _vals[child & ValueMask] );\n",
+        "        FreeValueLeaf( child );\n",
+        "        FreeNodeFull( nodeHandle, node );\n",
+        "\n",
+        "        return h;\n"
+      ]
+    },
+    {
+      "line": 331,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void CopyBytes( byte* src, byte* dst, int len )\n",
+        "    {\n",
+        "        if ( len == 1 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 335,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 337,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( len <= 3 )\n",
+        "        {\n",
+        "            *( ushort* ) dst = *( ushort* ) src;\n"
+      ]
+    },
+    {
+      "line": 340,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 342,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( len <= 7 )\n",
+        "        {\n",
+        "            *( uint* ) dst = *( uint* ) src;\n",
+        "            *( uint* ) (dst + len - 4) = *( uint* ) (src + len - 4);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 347,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 349,
+      "remove": 2,
+      "insert": [
+        "        while ( i < end )\n",
+        "        {\n",
+        "            *( ulong* ) (dst + i) = *( ulong* ) (src + i);\n"
+      ]
+    },
+    {
+      "line": 353,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        *( ulong* ) (dst + end) = *( ulong* ) (src + end);\n"
+      ]
+    },
+    {
+      "line": 356,
+      "remove": 12,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void InitLabel( NodeHeader* node, int kind, byte* src, int len )\n",
+        "    {\n",
+        "        node->LabelLen = ( byte ) len;\n",
+        "\n",
+        "        if ( len == 0 )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n",
+        "        byte* inlinePtr = ( byte* ) node + LabelOffset;\n",
+        "        if ( len <= InlineCap( kind ) )\n",
+        "        {\n",
+        "            CopyBytes( src, inlinePtr, len );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            byte* ext = AllocExtLabel( len );\n",
+        "            CopyBytes( src, ext, len );\n",
+        "            *( byte** ) inlinePtr = ext;\n",
+        "            node->Meta |= ExtLabelFlag;\n"
+      ]
+    },
+    {
+      "line": 371,
+      "remove": 3,
+      "insert": [
+        "    // Transfers ownership of src's label to dst (which has kind dstKind, and Meta initialized without ExtLabelFlag).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void MoveLabel( NodeHeader* src, NodeHeader* dst, int dstKind )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 375,
+      "remove": 2,
+      "insert": [
+        "        dst->LabelLen = ( byte ) len;\n"
+      ]
+    },
+    {
+      "line": 378,
+      "remove": 3,
+      "insert": [
+        "        if ( len == 0 )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 382,
+      "remove": 8,
+      "insert": [
+        "        byte* srcInline = ( byte* ) src + LabelOffset;\n",
+        "        byte* dstInline = ( byte* ) dst + LabelOffset;\n",
+        "        int dstCap = InlineCap( dstKind );\n",
+        "\n",
+        "        if ( (src->Meta & ExtLabelFlag) == 0 )\n",
+        "        {\n",
+        "            if ( len <= dstCap )\n",
+        "            {\n",
+        "                CopyBytes( srcInline, dstInline, len );\n"
+      ]
+    },
+    {
+      "line": 391,
+      "remove": 8,
+      "insert": [
+        "            else\n",
+        "            {\n",
+        "                byte* ext = AllocExtLabel( len );\n",
+        "                CopyBytes( srcInline, ext, len );\n",
+        "                *( byte** ) dstInline = ext;\n",
+        "                dst->Meta |= ExtLabelFlag;\n",
+        "            }\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            byte* ext = *( byte** ) srcInline;\n",
+        "            if ( len <= dstCap )\n",
+        "            {\n",
+        "                CopyBytes( ext, dstInline, len );\n",
+        "                FreeExtLabel( ext, len );\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                *( byte** ) dstInline = ext;\n",
+        "                dst->Meta |= ExtLabelFlag;\n"
+      ]
+    },
+    {
+      "line": 404,
+      "remove": 1,
+      "insert": [
+        "    private void ShrinkLabel( NodeHeader* node, int shift )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 407,
+      "remove": 1,
+      "insert": [
+        "        byte* inlinePtr = ( byte* ) node + LabelOffset;\n"
+      ]
+    },
+    {
+      "line": 409,
+      "remove": 16,
+      "insert": [
+        "        if ( (node->Meta & ExtLabelFlag) == 0 )\n",
+        "        {\n",
+        "            Buffer.MemoryCopy( inlinePtr + shift, inlinePtr, newLen, newLen );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            byte* oldBuf = *( byte** ) inlinePtr;\n",
+        "            int cap = InlineCap( node->Meta & KindMask );\n",
+        "            if ( newLen <= cap )\n",
+        "            {\n",
+        "                CopyBytes( oldBuf + shift, inlinePtr, newLen );\n",
+        "                FreeExtLabel( oldBuf, oldLen );\n",
+        "                node->Meta &= unchecked(( byte ) ~ExtLabelFlag);\n",
+        "            }\n",
+        "            else if ( ExtClass( newLen ) == ExtClass( oldLen ) )\n",
+        "            {\n",
+        "                Buffer.MemoryCopy( oldBuf + shift, oldBuf, newLen, newLen );\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                byte* newBuf = AllocExtLabel( newLen );\n",
+        "                CopyBytes( oldBuf + shift, newBuf, newLen );\n",
+        "                FreeExtLabel( oldBuf, oldLen );\n",
+        "                *( byte** ) inlinePtr = newBuf;\n"
+      ]
+    },
+    {
+      "line": 427,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        node->LabelLen = ( byte ) newLen;\n"
+      ]
+    },
+    {
+      "line": 431,
+      "remove": 1,
+      "insert": [
+        "    private void PrependLabel( NodeHeader* child, byte* pPtr, int pLen )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 434,
+      "remove": 1,
+      "insert": [
+        "        byte* inlinePtr = ( byte* ) child + LabelOffset;\n"
+      ]
+    },
+    {
+      "line": 436,
+      "remove": 11,
+      "insert": [
+        "        if ( (child->Meta & ExtLabelFlag) == 0 )\n",
+        "        {\n",
+        "            int cap = InlineCap( child->Meta & KindMask );\n",
+        "            if ( total <= cap )\n",
+        "            {\n",
+        "                Buffer.MemoryCopy( inlinePtr, inlinePtr + pLen, cLen, cLen );\n",
+        "                CopyBytes( pPtr, inlinePtr, pLen );\n"
+      ]
+    },
+    {
+      "line": 448,
+      "remove": 11,
+      "insert": [
+        "            else\n",
+        "            {\n",
+        "                byte* newBuf = AllocExtLabel( total );\n",
+        "                CopyBytes( pPtr, newBuf, pLen );\n",
+        "                CopyBytes( inlinePtr, newBuf + pLen, cLen );\n",
+        "                *( byte** ) inlinePtr = newBuf;\n",
+        "                child->Meta |= ExtLabelFlag;\n"
+      ]
+    },
+    {
+      "line": 461,
+      "remove": 1,
+      "insert": [
+        "        else\n",
+        "        {\n",
+        "            byte* oldBuf = *( byte** ) inlinePtr;\n",
+        "            if ( ExtClass( total ) == ExtClass( cLen ) )\n",
+        "            {\n",
+        "                Buffer.MemoryCopy( oldBuf, oldBuf + pLen, cLen, cLen );\n",
+        "                CopyBytes( pPtr, oldBuf, pLen );\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                byte* newBuf = AllocExtLabel( total );\n",
+        "                CopyBytes( pPtr, newBuf, pLen );\n",
+        "                CopyBytes( oldBuf, newBuf + pLen, cLen );\n",
+        "                FreeExtLabel( oldBuf, cLen );\n",
+        "                *( byte** ) inlinePtr = newBuf;\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        child->LabelLen = ( byte ) total;\n"
+      ]
+    },
+    {
+      "line": 465,
+      "remove": 5,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static bool BytesEqual( byte* a, byte* b, int len )\n",
+        "    {\n",
+        "        if ( len == 1 )\n",
+        "        {\n",
+        "            return *a == *b;\n",
+        "        }\n",
+        "\n",
+        "        if ( len <= 3 )\n",
+        "        {\n",
+        "            return *( ushort* ) a == *( ushort* ) b && a[len - 1] == b[len - 1];\n",
+        "        }\n",
+        "\n",
+        "        if ( len <= 7 )\n",
+        "        {\n",
+        "            return *( uint* ) a == *( uint* ) b && *( uint* ) (a + len - 4) == *( uint* ) (b + len - 4);\n",
+        "        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 472,
+      "remove": 2,
+      "insert": [
+        "        while ( i < end )\n",
+        "        {\n",
+        "            if ( *( ulong* ) (a + i) != *( ulong* ) (b + i) )\n",
+        "            {\n",
+        "                return false;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 476,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return *( ulong* ) (a + end) == *( ulong* ) (b + end);\n"
+      ]
+    },
+    {
+      "line": 480,
+      "remove": 7,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int CommonPrefixLenFrom1( byte* a, byte* b, int maxLen )\n",
+        "    {\n",
+        "        if ( maxLen >= 8 )\n",
+        "        {\n",
+        "            int end = maxLen - 8;\n",
+        "            for ( int i = 0; i < end; i += 8 )\n",
+        "            {\n",
+        "                ulong diff = *( ulong* ) (a + i) ^ *( ulong* ) (b + i);\n",
+        "                if ( diff != 0 )\n",
+        "                {\n",
+        "                    return i + (BitOperations.TrailingZeroCount( diff ) >> 3);\n",
+        "                }\n",
+        "            }\n",
+        "\n",
+        "            // The final word overlaps the previous word when the length is not a multiple of eight.\n",
+        "            ulong tail = *( ulong* ) (a + end) ^ *( ulong* ) (b + end);\n",
+        "\n",
+        "            return tail == 0 ? maxLen : end + (BitOperations.TrailingZeroCount( tail ) >> 3);\n"
+      ]
+    },
+    {
+      "line": 488,
+      "remove": 4,
+      "insert": [
+        "\n",
+        "        if ( maxLen >= 4 )\n",
+        "        {\n",
+        "            uint diff = *( uint* ) a ^ *( uint* ) b;\n",
+        "            if ( diff != 0 )\n",
+        "            {\n",
+        "                return BitOperations.TrailingZeroCount( diff ) >> 3;\n",
+        "            }\n",
+        "\n",
+        "            int end = maxLen - 4;\n",
+        "            uint tail = *( uint* ) (a + end) ^ *( uint* ) (b + end);\n",
+        "\n",
+        "            return tail == 0 ? maxLen : end + (BitOperations.TrailingZeroCount( tail ) >> 3);\n"
+      ]
+    },
+    {
+      "line": 493,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        int pos = 1;\n",
+        "        while ( pos < maxLen && a[pos] == b[pos] )\n",
+        "        {\n",
+        "            pos++;\n",
+        "        }\n",
+        "\n",
+        "        return pos;\n"
+      ]
+    },
+    {
+      "line": 499,
+      "remove": 6,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int FindIndexNode8( NodeHeader* node, byte b )\n",
+        "    {\n",
+        "        ulong dup = SwarLow * b;\n",
+        "        ulong m = *( ulong* ) (( byte* ) node + Node8KeysOffset) ^ dup;\n",
+        "        ulong eq = (m - SwarLow) & ~m & SwarHigh;\n",
+        "\n",
+        "        return BitOperations.TrailingZeroCount( eq ) >> 3;\n"
+      ]
+    },
+    {
+      "line": 507,
+      "remove": 9,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int FindIndexNode16( NodeHeader* node, byte b )\n",
+        "    {\n",
+        "        ulong dup = SwarLow * b;\n",
+        "        ulong m0 = *( ulong* ) (( byte* ) node + Node16KeysOffset) ^ dup;\n",
+        "        ulong e0 = (m0 - SwarLow) & ~m0 & SwarHigh;\n",
+        "        ulong m1 = *( ulong* ) (( byte* ) node + Node16KeysOffset + 8) ^ dup;\n",
+        "        ulong e1 = (m1 - SwarLow) & ~m1 & SwarHigh;\n",
+        "        int i0 = BitOperations.TrailingZeroCount( e0 ) >> 3;\n",
+        "        int i1 = 8 + (BitOperations.TrailingZeroCount( e1 ) >> 3);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 519,
+      "remove": 6,
+      "insert": [
+        "    // Assumes kind != KindLeaf.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint FindChild( NodeHeader* node, int kind, byte b )\n",
+        "    {\n",
+        "        if ( kind == KindNode8 )\n",
+        "        {\n",
+        "            if ( Vector128.IsHardwareAccelerated )\n",
+        "            {\n",
+        "                // One byte compare per key; bits at or above ChildCount are cleared.\n",
+        "                Vector128<byte> keys = Vector128.CreateScalarUnsafe( *( ulong* ) (( byte* ) node + Node8KeysOffset) ).AsByte( );\n",
+        "                uint m = Vector128.Equals( keys, Vector128.Create( b ) ).ExtractMostSignificantBits( ) & ((1u << node->ChildCount) - 1);\n",
+        "\n",
+        "                return m != 0 ? (( uint* ) (( byte* ) node + Node8ChildrenOffset))[BitOperations.TrailingZeroCount( m )] : NoHandle;\n",
+        "            }\n",
+        "\n",
+        "            int idx = FindIndexNode8( node, b );\n",
+        "\n",
+        "            return idx < node->ChildCount ? (( uint* ) (( byte* ) node + Node8ChildrenOffset))[idx] : NoHandle;\n"
+      ]
+    },
+    {
+      "line": 526,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode16 )\n",
+        "        {\n",
+        "            if ( Vector128.IsHardwareAccelerated )\n",
+        "            {\n",
+        "                Vector128<byte> keys = Vector128.Load( ( byte* ) node + Node16KeysOffset );\n",
+        "                uint m = Vector128.Equals( keys, Vector128.Create( b ) ).ExtractMostSignificantBits( ) & ((1u << node->ChildCount) - 1);\n",
+        "\n",
+        "                return m != 0 ? (( uint* ) (( byte* ) node + Node16ChildrenOffset))[BitOperations.TrailingZeroCount( m )] : NoHandle;\n",
+        "            }\n",
+        "\n",
+        "            int idx = FindIndexNode16( node, b );\n",
+        "\n",
+        "            return idx < node->ChildCount ? (( uint* ) (( byte* ) node + Node16ChildrenOffset))[idx] : NoHandle;\n"
+      ]
+    },
+    {
+      "line": 530,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            byte slot = (( byte* ) node + Node48IndexOffset)[b];\n",
+        "\n",
+        "            return slot != 0xFF ? (( uint* ) (( byte* ) node + Node48ChildrenOffset))[slot] : NoHandle;\n"
+      ]
+    },
+    {
+      "line": 534,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return (( uint* ) (( byte* ) node + Node256ChildrenOffset))[b];\n"
+      ]
+    },
+    {
+      "line": 537,
+      "remove": 6,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ReplaceChild( NodeHeader* parent, byte b, uint newChildHandle )\n",
+        "    {\n",
+        "        int kind = parent->Meta & KindMask;\n",
+        "        if ( kind == KindNode8 )\n",
+        "        {\n",
+        "            int idx = FindIndexNode8( parent, b );\n",
+        "            (( uint* ) (( byte* ) parent + Node8ChildrenOffset))[idx] = newChildHandle;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 545,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode16 )\n",
+        "        {\n",
+        "            int idx = FindIndexNode16( parent, b );\n",
+        "            (( uint* ) (( byte* ) parent + Node16ChildrenOffset))[idx] = newChildHandle;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 550,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            byte slot = (( byte* ) parent + Node48IndexOffset)[b];\n",
+        "            (( uint* ) (( byte* ) parent + Node48ChildrenOffset))[slot] = newChildHandle;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 555,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        (( uint* ) (( byte* ) parent + Node256ChildrenOffset))[b] = newChildHandle;\n"
+      ]
+    },
+    {
+      "line": 558,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void InsertIntoNode8( NodeHeader* node, byte b, uint childHandle )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 561,
+      "remove": 2,
+      "insert": [
+        "        byte* keys = ( byte* ) node + Node8KeysOffset;\n",
+        "        uint* children = ( uint* ) (( byte* ) node + Node8ChildrenOffset);\n"
+      ]
+    },
+    {
+      "line": 564,
+      "remove": 1,
+      "insert": [
+        "        while ( i > 0 && keys[i - 1] > b )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 569,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 571,
+      "remove": 1,
+      "insert": [
+        "        node->ChildCount = ( ushort ) (cnt + 1);\n"
+      ]
+    },
+    {
+      "line": 574,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void InsertIntoNode16( NodeHeader* node, byte b, uint childHandle )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 577,
+      "remove": 2,
+      "insert": [
+        "        byte* keys = ( byte* ) node + Node16KeysOffset;\n",
+        "        uint* children = ( uint* ) (( byte* ) node + Node16ChildrenOffset);\n"
+      ]
+    },
+    {
+      "line": 580,
+      "remove": 1,
+      "insert": [
+        "        while ( i > 0 && keys[i - 1] > b )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 585,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 587,
+      "remove": 1,
+      "insert": [
+        "        node->ChildCount = ( ushort ) (cnt + 1);\n"
+      ]
+    },
+    {
+      "line": 592,
+      "remove": 2,
+      "insert": [
+        "    private uint AddChild( uint nodeHandle, NodeHeader* node, byte b, uint childHandle, out NodeHeader* outNode )\n",
+        "    {\n",
+        "        int kind = node->Meta & KindMask;\n"
+      ]
+    },
+    {
+      "line": 595,
+      "remove": 2,
+      "insert": [
+        "        if ( kind == KindLeaf )\n",
+        "        {\n",
+        "            // Promote Leaf -> Node8\n",
+        "            uint newHandle = AllocNode( KindNode8, out NodeHeader* n8 );\n"
+      ]
+    },
+    {
+      "line": 599,
+      "remove": 1,
+      "insert": [
+        "            n8->Meta = ( byte ) (KindNode8 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 601,
+      "remove": 1,
+      "insert": [
+        "            MoveLabel( node, n8, KindNode8 );\n"
+      ]
+    },
+    {
+      "line": 603,
+      "remove": 3,
+      "insert": [
+        "            *( ulong* ) (( byte* ) n8 + Node8KeysOffset) = AllOnes;\n",
+        "            (( byte* ) n8 + Node8KeysOffset)[0] = b;\n",
+        "            (( uint* ) (( byte* ) n8 + Node8ChildrenOffset))[0] = childHandle;\n"
+      ]
+    },
+    {
+      "line": 607,
+      "remove": 1,
+      "insert": [
+        "            FreeNodeStructOnly( KindLeaf, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 609,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 612,
+      "remove": 3,
+      "insert": [
+        "        if ( kind == KindNode8 )\n",
+        "        {\n",
+        "            if ( node->ChildCount < 8 )\n",
+        "            {\n",
+        "                InsertIntoNode8( node, b, childHandle );\n"
+      ]
+    },
+    {
+      "line": 616,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 618,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 619,
+      "remove": 1,
+      "insert": [
+        "            uint newHandle = AllocNode( KindNode16, out NodeHeader* n16 );\n"
+      ]
+    },
+    {
+      "line": 622,
+      "remove": 1,
+      "insert": [
+        "            n16->Meta = ( byte ) (KindNode16 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 624,
+      "remove": 1,
+      "insert": [
+        "            MoveLabel( node, n16, KindNode16 );\n"
+      ]
+    },
+    {
+      "line": 626,
+      "remove": 3,
+      "insert": [
+        "            *( ulong* ) (( byte* ) n16 + Node16KeysOffset) = *( ulong* ) (( byte* ) node + Node8KeysOffset);\n",
+        "            *( ulong* ) (( byte* ) n16 + Node16KeysOffset + 8) = AllOnes;\n",
+        "            Buffer.MemoryCopy( ( byte* ) node + Node8ChildrenOffset, ( byte* ) n16 + Node16ChildrenOffset, 32, 32 );\n"
+      ]
+    },
+    {
+      "line": 630,
+      "remove": 2,
+      "insert": [
+        "            InsertIntoNode16( n16, b, childHandle );\n",
+        "            FreeNodeStructOnly( KindNode8, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 633,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 636,
+      "remove": 3,
+      "insert": [
+        "        if ( kind == KindNode16 )\n",
+        "        {\n",
+        "            if ( node->ChildCount < 16 )\n",
+        "            {\n",
+        "                InsertIntoNode16( node, b, childHandle );\n"
+      ]
+    },
+    {
+      "line": 640,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 642,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 643,
+      "remove": 1,
+      "insert": [
+        "            uint newHandle = AllocNode( KindNode48, out NodeHeader* n48 );\n"
+      ]
+    },
+    {
+      "line": 646,
+      "remove": 1,
+      "insert": [
+        "            n48->Meta = ( byte ) (KindNode48 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 648,
+      "remove": 1,
+      "insert": [
+        "            MoveLabel( node, n48, KindNode48 );\n"
+      ]
+    },
+    {
+      "line": 650,
+      "remove": 4,
+      "insert": [
+        "            ulong* bm = ( ulong* ) (( byte* ) n48 + Node48BitmapOffset);\n",
+        "            bm[0] = 0;\n",
+        "            bm[1] = 0;\n",
+        "            bm[2] = 0;\n",
+        "            bm[3] = 0;\n",
+        "            byte* idxTbl = ( byte* ) n48 + Node48IndexOffset;\n",
+        "            new Span<byte>( idxTbl, 256 ).Fill( 0xFF );\n"
+      ]
+    },
+    {
+      "line": 655,
+      "remove": 4,
+      "insert": [
+        "            byte* oldKeys = ( byte* ) node + Node16KeysOffset;\n",
+        "            uint* oldChildren = ( uint* ) (( byte* ) node + Node16ChildrenOffset);\n",
+        "            uint* newChildren = ( uint* ) (( byte* ) n48 + Node48ChildrenOffset);\n",
+        "            for ( int i = 0; i < 16; i++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 660,
+      "remove": 1,
+      "insert": [
+        "                idxTbl[k] = ( byte ) i;\n"
+      ]
+    },
+    {
+      "line": 664,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 667,
+      "remove": 1,
+      "insert": [
+        "            *( ulong* ) (( byte* ) n48 + Node48UsedMaskOffset) = (1UL << 17) - 1UL;\n"
+      ]
+    },
+    {
+      "line": 669,
+      "remove": 1,
+      "insert": [
+        "            FreeNodeStructOnly( KindNode16, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 671,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 674,
+      "remove": 4,
+      "insert": [
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            if ( node->ChildCount < 48 )\n",
+        "            {\n",
+        "                ulong* usedMaskPtr = ( ulong* ) (( byte* ) node + Node48UsedMaskOffset);\n",
+        "                int slot = BitOperations.TrailingZeroCount( ~(*usedMaskPtr) );\n"
+      ]
+    },
+    {
+      "line": 679,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "                (( byte* ) node + Node48IndexOffset)[b] = ( byte ) slot;\n",
+        "                (( uint* ) (( byte* ) node + Node48ChildrenOffset))[slot] = childHandle;\n",
+        "                (( ulong* ) (( byte* ) node + Node48BitmapOffset))[b >> 6] |= 1UL << (b & 63);\n"
+      ]
+    },
+    {
+      "line": 684,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 686,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 687,
+      "remove": 1,
+      "insert": [
+        "            uint newHandle = AllocNode( KindNode256, out NodeHeader* n256 );\n"
+      ]
+    },
+    {
+      "line": 690,
+      "remove": 1,
+      "insert": [
+        "            n256->Meta = ( byte ) (KindNode256 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 692,
+      "remove": 1,
+      "insert": [
+        "            MoveLabel( node, n256, KindNode256 );\n"
+      ]
+    },
+    {
+      "line": 694,
+      "remove": 3,
+      "insert": [
+        "            ulong* oldBm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n",
+        "            ulong* newBm = ( ulong* ) (( byte* ) n256 + Node256BitmapOffset);\n",
+        "            newBm[0] = oldBm[0];\n",
+        "            newBm[1] = oldBm[1];\n",
+        "            newBm[2] = oldBm[2];\n",
+        "            newBm[3] = oldBm[3];\n"
+      ]
+    },
+    {
+      "line": 698,
+      "remove": 2,
+      "insert": [
+        "            uint* newChildren = ( uint* ) (( byte* ) n256 + Node256ChildrenOffset);\n",
+        "            new Span<uint>( newChildren, 256 ).Fill( NoHandle );\n"
+      ]
+    },
+    {
+      "line": 701,
+      "remove": 3,
+      "insert": [
+        "            byte* oldIdx = ( byte* ) node + Node48IndexOffset;\n",
+        "            uint* oldChildren = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n",
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 706,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 712,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 715,
+      "remove": 1,
+      "insert": [
+        "            FreeNodeStructOnly( KindNode48, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 717,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 721,
+      "remove": 2,
+      "insert": [
+        "        (( uint* ) (( byte* ) node + Node256ChildrenOffset))[b] = childHandle;\n",
+        "        (( ulong* ) (( byte* ) node + Node256BitmapOffset))[b >> 6] |= 1UL << (b & 63);\n"
+      ]
+    },
+    {
+      "line": 725,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 730,
+      "remove": 2,
+      "insert": [
+        "    private uint RemoveChild( uint nodeHandle, NodeHeader* node, byte b, out NodeHeader* outNode )\n",
+        "    {\n",
+        "        int kind = node->Meta & KindMask;\n"
+      ]
+    },
+    {
+      "line": 733,
+      "remove": 2,
+      "insert": [
+        "        if ( kind == KindNode8 )\n",
+        "        {\n",
+        "            int idx = FindIndexNode8( node, b );\n"
+      ]
+    },
+    {
+      "line": 736,
+      "remove": 1,
+      "insert": [
+        "            if ( last == 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 738,
+      "remove": 1,
+      "insert": [
+        "                uint newHandle = AllocNode( KindLeaf, out NodeHeader* leaf );\n"
+      ]
+    },
+    {
+      "line": 741,
+      "remove": 1,
+      "insert": [
+        "                leaf->Meta = ( byte ) (KindLeaf | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 743,
+      "remove": 2,
+      "insert": [
+        "                MoveLabel( node, leaf, KindLeaf );\n",
+        "                FreeNodeStructOnly( KindNode8, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 746,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 748,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "            byte* keys = ( byte* ) node + Node8KeysOffset;\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node8ChildrenOffset);\n",
+        "            for ( int i = idx; i < last; i++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 754,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 755,
+      "remove": 1,
+      "insert": [
+        "            node->ChildCount = ( ushort ) last;\n"
+      ]
+    },
+    {
+      "line": 757,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 760,
+      "remove": 2,
+      "insert": [
+        "        if ( kind == KindNode16 )\n",
+        "        {\n",
+        "            int idx = FindIndexNode16( node, b );\n"
+      ]
+    },
+    {
+      "line": 763,
+      "remove": 3,
+      "insert": [
+        "            byte* keys = ( byte* ) node + Node16KeysOffset;\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node16ChildrenOffset);\n",
+        "            for ( int i = idx; i < last; i++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 769,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 770,
+      "remove": 1,
+      "insert": [
+        "            node->ChildCount = ( ushort ) last;\n"
+      ]
+    },
+    {
+      "line": 772,
+      "remove": 1,
+      "insert": [
+        "            if ( last <= Node16DemoteAt )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 774,
+      "remove": 1,
+      "insert": [
+        "                uint newHandle = AllocNode( KindNode8, out NodeHeader* n8 );\n"
+      ]
+    },
+    {
+      "line": 776,
+      "remove": 2,
+      "insert": [
+        "                n8->ChildCount = ( ushort ) last;\n",
+        "                n8->Meta = ( byte ) (KindNode8 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 779,
+      "remove": 1,
+      "insert": [
+        "                MoveLabel( node, n8, KindNode8 );\n"
+      ]
+    },
+    {
+      "line": 781,
+      "remove": 3,
+      "insert": [
+        "                *( ulong* ) (( byte* ) n8 + Node8KeysOffset) = *( ulong* ) keys; // keys[last..7] are already 0xFF\n",
+        "                Buffer.MemoryCopy( children, ( byte* ) n8 + Node8ChildrenOffset, ( nuint ) last * 4u, ( nuint ) last * 4u );\n",
+        "                FreeNodeStructOnly( KindNode16, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 785,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 787,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 788,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 791,
+      "remove": 2,
+      "insert": [
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            byte* idxTbl = ( byte* ) node + Node48IndexOffset;\n"
+      ]
+    },
+    {
+      "line": 795,
+      "remove": 2,
+      "insert": [
+        "            *( ulong* ) (( byte* ) node + Node48UsedMaskOffset) &= ~(1UL << slot);\n",
+        "            ulong* bm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n"
+      ]
+    },
+    {
+      "line": 800,
+      "remove": 1,
+      "insert": [
+        "            if ( newCount <= Node48DemoteAt )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 802,
+      "remove": 1,
+      "insert": [
+        "                uint newHandle = AllocNode( KindNode16, out NodeHeader* n16 );\n"
+      ]
+    },
+    {
+      "line": 804,
+      "remove": 2,
+      "insert": [
+        "                n16->ChildCount = ( ushort ) newCount;\n",
+        "                n16->Meta = ( byte ) (KindNode16 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 807,
+      "remove": 1,
+      "insert": [
+        "                MoveLabel( node, n16, KindNode16 );\n"
+      ]
+    },
+    {
+      "line": 809,
+      "remove": 5,
+      "insert": [
+        "                byte* n16Keys = ( byte* ) n16 + Node16KeysOffset;\n",
+        "                *( ulong* ) n16Keys = AllOnes;\n",
+        "                *( ulong* ) (n16Keys + 8) = AllOnes;\n",
+        "                uint* n16Children = ( uint* ) (( byte* ) n16 + Node16ChildrenOffset);\n",
+        "                uint* oldChildren = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n"
+      ]
+    },
+    {
+      "line": 816,
+      "remove": 1,
+      "insert": [
+        "                for ( int w = 0; w < 4; w++ )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 819,
+      "remove": 2,
+      "insert": [
+        "                    while ( bits != 0 )\n",
+        "                    {\n",
+        "                        int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 822,
+      "remove": 1,
+      "insert": [
+        "                        n16Keys[dst] = ( byte ) k;\n"
+      ]
+    },
+    {
+      "line": 827,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                FreeNodeStructOnly( KindNode48, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 829,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 831,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 832,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 836,
+      "remove": 3,
+      "insert": [
+        "        uint* c256 = ( uint* ) (( byte* ) node + Node256ChildrenOffset);\n",
+        "        c256[b] = NoHandle;\n",
+        "        ulong* bm256 = ( ulong* ) (( byte* ) node + Node256BitmapOffset);\n"
+      ]
+    },
+    {
+      "line": 842,
+      "remove": 1,
+      "insert": [
+        "        if ( cnt256 <= Node256DemoteAt )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 844,
+      "remove": 1,
+      "insert": [
+        "            uint newHandle = AllocNode( KindNode48, out NodeHeader* n48 );\n"
+      ]
+    },
+    {
+      "line": 846,
+      "remove": 2,
+      "insert": [
+        "            n48->ChildCount = ( ushort ) cnt256;\n",
+        "            n48->Meta = ( byte ) (KindNode48 | (node->Meta & HasValueFlag));\n"
+      ]
+    },
+    {
+      "line": 849,
+      "remove": 1,
+      "insert": [
+        "            MoveLabel( node, n48, KindNode48 );\n"
+      ]
+    },
+    {
+      "line": 851,
+      "remove": 5,
+      "insert": [
+        "            ulong* newBm = ( ulong* ) (( byte* ) n48 + Node48BitmapOffset);\n",
+        "            newBm[0] = bm256[0];\n",
+        "            newBm[1] = bm256[1];\n",
+        "            newBm[2] = bm256[2];\n",
+        "            newBm[3] = bm256[3];\n",
+        "            byte* newIdx = ( byte* ) n48 + Node48IndexOffset;\n",
+        "            new Span<byte>( newIdx, 256 ).Fill( 0xFF );\n",
+        "            uint* newChildren = ( uint* ) (( byte* ) n48 + Node48ChildrenOffset);\n"
+      ]
+    },
+    {
+      "line": 858,
+      "remove": 1,
+      "insert": [
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 861,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 864,
+      "remove": 1,
+      "insert": [
+        "                    newIdx[k] = ( byte ) slot;\n"
+      ]
+    },
+    {
+      "line": 869,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            *( ulong* ) (( byte* ) n48 + Node48UsedMaskOffset) = (1UL << slot) - 1UL;\n",
+        "            FreeNodeStructOnly( KindNode256, nodeHandle, node );\n"
+      ]
+    },
+    {
+      "line": 872,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 874,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 875,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 880,
+      "remove": 3,
+      "insert": [
+        "    public bool TryGet( ReadOnlySpan<byte> key, out long value )\n",
+        "    {\n",
+        "        byte* arena = _arena;\n",
+        "        NodeHeader* node = GetPtr( arena, _rootHandle );\n"
+      ]
+    },
+    {
+      "line": 886,
+      "remove": 2,
+      "insert": [
+        "        if ( keyLen == 0 )\n",
+        "        {\n",
+        "            if ( (meta & HasValueFlag) != 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 889,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                return Done( true );\n"
+      ]
+    },
+    {
+      "line": 891,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 892,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            return Done( false );\n"
+      ]
+    },
+    {
+      "line": 895,
+      "remove": 2,
+      "insert": [
+        "        int kind = meta & KindMask;\n",
+        "        if ( kind == KindLeaf )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 898,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            return Done( false );\n"
+      ]
+    },
+    {
+      "line": 901,
+      "remove": 7,
+      "insert": [
+        "        fixed ( byte* keyPtr = key )\n",
+        "        {\n",
+        "            uint h = FindChild( node, kind, keyPtr[0] );\n"
+      ]
+    },
+    {
+      "line": 910,
+      "remove": 1,
+      "insert": [
+        "            while ( true )\n",
+        "            {\n",
+        "                if ( !IsNode( h ) )\n",
+        "                {\n",
+        "                    // NoHandle, or a value leaf whose whole label is the byte at pos: decided without touching it.\n",
+        "                    if ( IsValueLeaf( h ) && pos + 1 == keyLen )\n",
+        "                    {\n",
+        "                        value = _vals[h & ValueMask];\n",
+        "\n",
+        "                        return Done( true );\n",
+        "                    }\n",
+        "\n",
+        "                    value = 0;\n",
+        "\n",
+        "                    return Done( false );\n",
+        "                }\n",
+        "\n",
+        "                node = GetPtr( arena, h );\n"
+      ]
+    },
+    {
+      "line": 914,
+      "remove": 1,
+      "insert": [
+        "                kind = meta & KindMask;\n"
+      ]
+    },
+    {
+      "line": 916,
+      "remove": 2,
+      "insert": [
+        "                if ( kind == KindLeaf )\n",
+        "                {\n",
+        "                    if ( nextPos != keyLen )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 919,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                        return Done( false );\n"
+      ]
+    },
+    {
+      "line": 921,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    // Label byte 0 is the edge byte, already matched by FindChild: compare from byte 1.\n",
+        "                    if ( labelLen > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, keyPtr + pos + 1, labelLen - 1 ) )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 923,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                        return Done( false );\n"
+      ]
+    },
+    {
+      "line": 925,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 926,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( true );\n"
+      ]
+    },
+    {
+      "line": 929,
+      "remove": 1,
+      "insert": [
+        "                if ( nextPos > keyLen )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 931,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( false );\n"
+      ]
+    },
+    {
+      "line": 933,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                if ( labelLen > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, keyPtr + pos + 1, labelLen - 1 ) )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 935,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( false );\n"
+      ]
+    },
+    {
+      "line": 937,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                if ( nextPos == keyLen )\n",
+        "                {\n",
+        "                    if ( (meta & HasValueFlag) != 0 )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 940,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                        return Done( true );\n"
+      ]
+    },
+    {
+      "line": 942,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 943,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( false );\n"
+      ]
+    },
+    {
+      "line": 947,
+      "remove": 6,
+      "insert": [
+        "                h = FindChild( node, kind, keyPtr[pos] );\n"
+      ]
+    },
+    {
+      "line": 957,
+      "remove": 3,
+      "insert": [
+        "    public bool TryLongestPrefix( ReadOnlySpan<byte> key, out int length, out long value )\n",
+        "    {\n",
+        "        byte* arena = _arena;\n",
+        "        NodeHeader* node = GetPtr( arena, _rootHandle );\n"
+      ]
+    },
+    {
+      "line": 965,
+      "remove": 1,
+      "insert": [
+        "        if ( (meta & HasValueFlag) != 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 971,
+      "remove": 2,
+      "insert": [
+        "        int kind = meta & KindMask;\n",
+        "        if ( keyLen == 0 || kind == KindLeaf )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 975,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            return Done( found );\n"
+      ]
+    },
+    {
+      "line": 978,
+      "remove": 8,
+      "insert": [
+        "        fixed ( byte* keyPtr = key )\n",
+        "        {\n",
+        "            uint h = FindChild( node, kind, keyPtr[0] );\n"
+      ]
+    },
+    {
+      "line": 988,
+      "remove": 1,
+      "insert": [
+        "            while ( true )\n",
+        "            {\n",
+        "                if ( !IsNode( h ) )\n",
+        "                {\n",
+        "                    if ( h == NoHandle )\n",
+        "                    {\n",
+        "                        break;\n",
+        "                    }\n",
+        "\n",
+        "                    // A value leaf: its label is the byte at pos, which the parent already matched.\n",
+        "                    length = pos + 1;\n",
+        "                    value = _vals[h & ValueMask];\n",
+        "\n",
+        "                    return Done( true );\n",
+        "                }\n",
+        "\n",
+        "                node = GetPtr( arena, h );\n"
+      ]
+    },
+    {
+      "line": 991,
+      "remove": 1,
+      "insert": [
+        "                if ( nextPos > keyLen )\n",
+        "                {\n",
+        "                    break;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 994,
+      "remove": 1,
+      "insert": [
+        "                if ( labelLen > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, keyPtr + pos + 1, labelLen - 1 ) )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 996,
+      "remove": 0,
+      "insert": [
+        "                }\n"
+      ]
+    },
+    {
+      "line": 998,
+      "remove": 1,
+      "insert": [
+        "                kind = meta & KindMask;\n"
+      ]
+    },
+    {
+      "line": 1000,
+      "remove": 1,
+      "insert": [
+        "                if ( kind == KindLeaf )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1003,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1006,
+      "remove": 1,
+      "insert": [
+        "                if ( (meta & HasValueFlag) != 0 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1012,
+      "remove": 1,
+      "insert": [
+        "                if ( pos == keyLen )\n",
+        "                {\n",
+        "                    break;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1014,
+      "remove": 3,
+      "insert": [
+        "                h = FindChild( node, kind, keyPtr[pos] );\n"
+      ]
+    },
+    {
+      "line": 1022,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        return Done( found );\n"
+      ]
+    },
+    {
+      "line": 1025,
+      "remove": 3,
+      "insert": [
+        "    public int PrefixCount( ReadOnlySpan<byte> prefix )\n",
+        "    {\n",
+        "        byte* arena = _arena;\n",
+        "        NodeHeader* node = GetPtr( arena, _rootHandle );\n"
+      ]
+    },
+    {
+      "line": 1030,
+      "remove": 2,
+      "insert": [
+        "        if ( prefixLen == 0 )\n",
+        "        {\n",
+        "            return Done( node->SubtreeCount );\n"
+      ]
+    },
+    {
+      "line": 1034,
+      "remove": 2,
+      "insert": [
+        "        int kind = node->Meta & KindMask;\n",
+        "        if ( kind == KindLeaf )\n",
+        "        {\n",
+        "            return Done( 0 );\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 1037,
+      "remove": 4,
+      "insert": [
+        "        fixed ( byte* prefixPtr = prefix )\n",
+        "        {\n",
+        "            uint h = FindChild( node, kind, prefixPtr[0] );\n"
+      ]
+    },
+    {
+      "line": 1043,
+      "remove": 1,
+      "insert": [
+        "            while ( true )\n",
+        "            {\n",
+        "                if ( !IsNode( h ) )\n",
+        "                {\n",
+        "                    // A value leaf holds one key, which has the prefix if the prefix ends at its edge byte.\n",
+        "                    return Done( IsValueLeaf( h ) && prefixLen - pos == 1 ? 1 : 0 );\n",
+        "                }\n",
+        "\n",
+        "                node = GetPtr( arena, h );\n"
+      ]
+    },
+    {
+      "line": 1048,
+      "remove": 4,
+      "insert": [
+        "                if ( rem <= labelLen )\n",
+        "                {\n",
+        "                    if ( rem > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, prefixPtr + pos + 1, rem - 1 ) )\n",
+        "                    {\n",
+        "                        return Done( 0 );\n",
+        "                    }\n",
+        "\n",
+        "                    return Done( node->SubtreeCount );\n"
+      ]
+    },
+    {
+      "line": 1054,
+      "remove": 2,
+      "insert": [
+        "                if ( labelLen > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, prefixPtr + pos + 1, labelLen - 1 ) )\n",
+        "                {\n",
+        "                    return Done( 0 );\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1058,
+      "remove": 2,
+      "insert": [
+        "                kind = meta & KindMask;\n",
+        "                if ( kind == KindLeaf )\n",
+        "                {\n",
+        "                    return Done( 0 );\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1061,
+      "remove": 3,
+      "insert": [
+        "                h = FindChild( node, kind, prefixPtr[pos] );\n"
+      ]
+    },
+    {
+      "line": 1068,
+      "remove": 2,
+      "insert": [
+        "    public int PrefixValues( ReadOnlySpan<byte> prefix, long[] outValues, int limit )\n",
+        "    {\n",
+        "        // The values are written through a pointer: never past the end of outValues.\n",
+        "        if ( limit > outValues.Length )\n",
+        "        {\n",
+        "            limit = outValues.Length;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 1071,
+      "remove": 2,
+      "insert": [
+        "        if ( limit <= 0 )\n",
+        "        {\n",
+        "            return Done( 0 );\n",
+        "        }\n",
+        "\n",
+        "        byte* arena = _arena;\n",
+        "        long* vals = _vals;\n",
+        "        NodeHeader* node = GetPtr( arena, _rootHandle );\n"
+      ]
+    },
+    {
+      "line": 1075,
+      "remove": 3,
+      "insert": [
+        "        // Find the node whose subtree holds exactly the keys that start with the prefix.\n",
+        "        if ( prefixLen > 0 )\n",
+        "        {\n",
+        "            int kind = node->Meta & KindMask;\n",
+        "            if ( kind == KindLeaf )\n",
+        "            {\n",
+        "                return Done( 0 );\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 1079,
+      "remove": 4,
+      "insert": [
+        "            fixed ( byte* prefixPtr = prefix )\n",
+        "            {\n",
+        "                uint h = FindChild( node, kind, prefixPtr[0] );\n"
+      ]
+    },
+    {
+      "line": 1085,
+      "remove": 1,
+      "insert": [
+        "                while ( true )\n",
+        "                {\n",
+        "                    if ( !IsNode( h ) )\n",
+        "                    {\n",
+        "                        if ( !IsValueLeaf( h ) || prefixLen - pos != 1 )\n",
+        "                        {\n",
+        "                            return Done( 0 );\n",
+        "                        }\n",
+        "\n",
+        "                        outValues[0] = vals[h & ValueMask];\n",
+        "\n",
+        "                        return Done( 1 );\n",
+        "                    }\n",
+        "\n",
+        "                    node = GetPtr( arena, h );\n"
+      ]
+    },
+    {
+      "line": 1090,
+      "remove": 3,
+      "insert": [
+        "                    if ( rem <= labelLen )\n",
+        "                    {\n",
+        "                        if ( rem > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, prefixPtr + pos + 1, rem - 1 ) )\n",
+        "                        {\n",
+        "                            return Done( 0 );\n",
+        "                        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1096,
+      "remove": 2,
+      "insert": [
+        "                    if ( labelLen > 1 && !BytesEqual( GetLabelPtr( node, meta ) + 1, prefixPtr + pos + 1, labelLen - 1 ) )\n",
+        "                    {\n",
+        "                        return Done( 0 );\n",
+        "                    }\n"
+      ]
+    },
+    {
+      "line": 1100,
+      "remove": 2,
+      "insert": [
+        "                    kind = meta & KindMask;\n",
+        "                    if ( kind == KindLeaf )\n",
+        "                    {\n",
+        "                        return Done( 0 );\n",
+        "                    }\n"
+      ]
+    },
+    {
+      "line": 1103,
+      "remove": 3,
+      "insert": [
+        "                    h = FindChild( node, kind, prefixPtr[pos] );\n"
+      ]
+    },
+    {
+      "line": 1110,
+      "remove": 0,
+      "insert": [
+        "        // Collect the values below that node.\n"
+      ]
+    },
+    {
+      "line": 1111,
+      "remove": 5,
+      "insert": [
+        "        if ( subCount == 0 )\n",
+        "        {\n",
+        "            return Done( 0 );\n"
+      ]
+    },
+    {
+      "line": 1118,
+      "remove": 1,
+      "insert": [
+        "        if ( (node->Meta & KindMask) == KindLeaf )\n",
+        "        {\n",
+        "            outValues[0] = node->Value;\n",
+        "\n",
+        "            return Done( 1 );\n",
+        "        }\n",
+        "\n",
+        "        fixed ( long* outBase = outValues )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1120,
+      "remove": 3,
+      "insert": [
+        "                ? CollectAll( arena, vals, node, outBase )\n",
+        "                : CollectLimited( arena, vals, node, outBase, outBase + limit );\n",
+        "\n",
+        "            return Done( ( int ) (endPtr - outBase) );\n"
+      ]
+    },
+    {
+      "line": 1127,
+      "remove": 1,
+      "insert": [
+        "    private static long* CollectAll( byte* arena, long* vals, NodeHeader* node, long* outPtr )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 1129,
+      "remove": 1,
+      "insert": [
+        "        if ( (meta & HasValueFlag) != 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1133,
+      "remove": 3,
+      "insert": [
+        "        int kind = meta & KindMask;\n",
+        "        if ( kind <= KindNode16 )\n",
+        "        {\n",
+        "            uint* children = ( uint* ) (( byte* ) node + (kind == KindNode8 ? Node8ChildrenOffset : Node16ChildrenOffset));\n"
+      ]
+    },
+    {
+      "line": 1137,
+      "remove": 7,
+      "insert": [
+        "\n",
+        "            // Path compression keeps every non-root internal subtree at two values or more.\n",
+        "            int ownValue = (meta & HasValueFlag) >> 7;\n",
+        "            if ( node->SubtreeCount == cnt + ownValue )\n",
+        "            {\n",
+        "                return CopyLeafValues( arena, vals, children, cnt, outPtr );\n"
+      ]
+    },
+    {
+      "line": 1145,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "            // The walk visits nodes in key order, not memory order: request all child nodes at once.\n",
+        "            PrefetchNodes( arena, children, cnt );\n",
+        "\n",
+        "            for ( int i = 0; i < cnt; i++ )\n",
+        "            {\n",
+        "                outPtr = CollectChild( arena, vals, children[i], outPtr );\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1148,
+      "remove": 15,
+      "insert": [
+        "        uint* table;\n",
+        "        byte* idxTbl;\n",
+        "        ulong* bm;\n",
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            bm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n",
+        "            idxTbl = ( byte* ) node + Node48IndexOffset;\n",
+        "            table = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            bm = ( ulong* ) (( byte* ) node + Node256BitmapOffset);\n",
+        "            idxTbl = null;\n",
+        "            table = ( uint* ) (( byte* ) node + Node256ChildrenOffset);\n",
+        "        }\n",
+        "\n",
+        "        for ( int w = 0; w < 4; w++ )\n",
+        "        {\n",
+        "            ulong bits = bm[w];\n",
+        "            int baseKey = w << 6;\n",
+        "            while ( bits != 0 )\n",
+        "            {\n",
+        "                int k = baseKey + BitOperations.TrailingZeroCount( bits );\n",
+        "                bits &= bits - 1;\n",
+        "                outPtr = CollectChild( arena, vals, table[idxTbl != null ? idxTbl[k] : k], outPtr );\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        return outPtr;\n",
+        "    }\n",
+        "\n",
+        "    // Writes the values below one child: a leaf, a node whose children are all leaves (handled here\n",
+        "    // without a call: most nodes near the bottom of a tree), or else the result of a recursive walk.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static long* CollectChild( byte* arena, long* vals, uint c, long* outPtr )\n",
+        "    {\n",
+        "        if ( !IsNode( c ) )\n",
+        "        {\n",
+        "            *outPtr = vals[c & ValueMask];\n",
+        "\n",
+        "            return outPtr + 1;\n",
+        "        }\n",
+        "\n",
+        "        NodeHeader* ch = GetPtr( arena, c );\n",
+        "        byte meta = ch->Meta;\n",
+        "        int kind = meta & KindMask;\n",
+        "        if ( kind == KindLeaf )\n",
+        "        {\n",
+        "            *outPtr = ch->Value;\n",
+        "\n",
+        "            return outPtr + 1;\n",
+        "        }\n",
+        "\n",
+        "        if ( kind <= KindNode16 )\n",
+        "        {\n",
+        "            int cnt = ch->ChildCount;\n",
+        "            int ownValue = (meta & HasValueFlag) >> 7;\n",
+        "            if ( ch->SubtreeCount == cnt + ownValue )\n",
+        "            {\n",
+        "                if ( ownValue != 0 )\n",
+        "                {\n",
+        "                    *outPtr++ = ch->Value;\n",
+        "                }\n",
+        "\n",
+        "                uint* children = ( uint* ) (( byte* ) ch + (kind == KindNode8 ? Node8ChildrenOffset : Node16ChildrenOffset));\n",
+        "\n",
+        "                return CopyLeafValues( arena, vals, children, cnt, outPtr );\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        return CollectAll( arena, vals, ch, outPtr );\n",
+        "    }\n",
+        "\n",
+        "    // Prefetches the first two cache lines (header and keys, and the children of a Node16) of each\n",
+        "    // node among cnt child handles.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void PrefetchNodes( byte* arena, uint* children, int cnt )\n",
+        "    {\n",
+        "        if ( !Sse.IsSupported )\n",
+        "        {\n",
+        "            return;\n",
+        "        }\n",
+        "\n",
+        "        for ( int i = 0; i < cnt; i++ )\n",
+        "        {\n",
+        "            uint c = children[i];\n",
+        "            if ( IsNode( c ) )\n",
+        "            {\n",
+        "                byte* p = ( byte* ) GetPtr( arena, c );\n",
+        "                Sse.Prefetch0( p );\n",
+        "                Sse.Prefetch0( p + 64 );\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    // Writes the values of cnt children that are all leaves.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static long* CopyLeafValues( byte* arena, long* vals, uint* children, int cnt, long* outPtr )\n",
+        "    {\n",
+        "        for ( uint* end = children + cnt; children < end; children++ )\n",
+        "        {\n",
+        "            uint c = *children;\n",
+        "            *outPtr++ = !IsNode( c ) ? vals[c & ValueMask] : GetPtr( arena, c )->Value;\n",
+        "        }\n",
+        "\n",
+        "        return outPtr;\n",
+        "    }\n",
+        "\n",
+        "    // Walks subtree rooted at an internal node `node`, stopping once outPtr == outEnd.\n",
+        "    private static long* CollectLimited( byte* arena, long* vals, NodeHeader* node, long* outPtr, long* outEnd )\n",
+        "    {\n",
+        "        byte meta = node->Meta;\n",
+        "        if ( (meta & HasValueFlag) != 0 )\n",
+        "        {\n",
+        "            *outPtr++ = node->Value;\n",
+        "            if ( outPtr == outEnd )\n",
+        "            {\n",
+        "                return outPtr;\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        int kind = meta & KindMask;\n",
+        "        if ( kind <= KindNode16 )\n",
+        "        {\n",
+        "            uint* children = ( uint* ) (( byte* ) node + (kind == KindNode8 ? Node8ChildrenOffset : Node16ChildrenOffset));\n",
+        "            int cnt = node->ChildCount;\n",
+        "            for ( int i = 0; i < cnt; i++ )\n",
+        "            {\n",
+        "                uint c = children[i];\n",
+        "                if ( !IsNode( c ) )\n",
+        "                {\n",
+        "                    *outPtr++ = vals[c & ValueMask];\n",
+        "                    if ( outPtr == outEnd )\n",
+        "                    {\n",
+        "                        return outPtr;\n"
+      ]
+    },
+    {
+      "line": 1164,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                    continue;\n",
+        "                }\n",
+        "\n",
+        "                NodeHeader* ch = GetPtr( arena, c );\n",
+        "                if ( (ch->Meta & KindMask) == KindLeaf )\n",
+        "                {\n",
+        "                    *outPtr++ = ch->Value;\n",
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    outPtr = CollectLimited( arena, vals, ch, outPtr, outEnd );\n",
+        "                }\n",
+        "\n",
+        "                if ( outPtr == outEnd )\n",
+        "                {\n",
+        "                    return outPtr;\n"
+      ]
+    },
+    {
+      "line": 1166,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1169,
+      "remove": 1,
+      "insert": [
+        "        uint* table;\n",
+        "        byte* idxTbl;\n",
+        "        ulong* bm;\n",
+        "        if ( kind == KindNode48 )\n"
+      ]
+    },
+    {
+      "line": 1171,
+      "remove": 10,
+      "insert": [
+        "            bm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n",
+        "            idxTbl = ( byte* ) node + Node48IndexOffset;\n",
+        "            table = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            bm = ( ulong* ) (( byte* ) node + Node256BitmapOffset);\n",
+        "            idxTbl = null;\n",
+        "            table = ( uint* ) (( byte* ) node + Node256ChildrenOffset);\n",
+        "        }\n",
+        "\n",
+        "        for ( int w = 0; w < 4; w++ )\n",
+        "        {\n",
+        "            ulong bits = bm[w];\n",
+        "            int baseKey = w << 6;\n",
+        "            while ( bits != 0 )\n",
+        "            {\n",
+        "                int k = baseKey + BitOperations.TrailingZeroCount( bits );\n",
+        "                bits &= bits - 1;\n",
+        "                uint c = table[idxTbl != null ? idxTbl[k] : k];\n",
+        "                if ( !IsNode( c ) )\n",
+        "                {\n",
+        "                    *outPtr++ = vals[c & ValueMask];\n",
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    NodeHeader* ch = GetPtr( arena, c );\n",
+        "                    if ( (ch->Meta & KindMask) == KindLeaf )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1182,
+      "remove": 2,
+      "insert": [
+        "                    }\n",
+        "                    else\n",
+        "                    {\n",
+        "                        outPtr = CollectLimited( arena, vals, ch, outPtr, outEnd );\n"
+      ]
+    },
+    {
+      "line": 1186,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                if ( outPtr == outEnd )\n",
+        "                {\n",
+        "                    return outPtr;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1187,
+      "remove": 1,
+      "insert": [
+        "        }\n",
+        "\n",
+        "        return outPtr;\n",
+        "    }\n",
+        "\n",
+        "    // Called when the tree holds MaxCount keys: throws unless the key is present (an update).\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void CheckCountLimit( ReadOnlySpan<byte> key )\n",
+        "    {\n",
+        "        if ( !TryGet( key, out _ ) )\n",
+        "        {\n",
+        "            throw new InvalidOperationException( \"RadixTree holds the maximum number of keys (\" + MaxCount + \")\" );\n"
+      ]
+    },
+    {
+      "line": 1191,
+      "remove": 6,
+      "insert": [
+        "    public bool Insert( ReadOnlySpan<byte> key, long value )\n",
+        "    {\n",
+        "        int keyLen = key.Length;\n",
+        "        if ( keyLen > MaxKeyLength )\n",
+        "        {\n",
+        "            ThrowKeyTooLong( );\n"
+      ]
+    },
+    {
+      "line": 1199,
+      "remove": 15,
+      "insert": [
+        "        EnsureRoom( );\n",
+        "\n",
+        "        byte* arena = _arena;\n",
+        "        NodeHeader* root = GetPtr( arena, _rootHandle );\n",
+        "\n",
+        "        // At the key limit only updates of present keys are allowed; checked before anything changes.\n",
+        "        if ( root->SubtreeCount >= MaxCount )\n",
+        "        {\n",
+        "            CheckCountLimit( key );\n"
+      ]
+    },
+    {
+      "line": 1216,
+      "remove": 19,
+      "insert": [
+        "        if ( keyLen == 0 )\n",
+        "        {\n",
+        "            if ( (root->Meta & HasValueFlag) != 0 )\n",
+        "            {\n",
+        "                root->Value = value;\n",
+        "\n",
+        "                return Done( false );\n"
+      ]
+    },
+    {
+      "line": 1236,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            root->Meta |= HasValueFlag;\n",
+        "            root->Value = value;\n",
+        "            root->SubtreeCount++;\n",
+        "\n",
+        "            return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1239,
+      "remove": 1,
+      "insert": [
+        "        fixed ( byte* keyPtr = key )\n"
+      ]
+    },
+    {
+      "line": 1241,
+      "remove": 21,
+      "insert": [
+        "            byte firstByte = keyPtr[0];\n",
+        "            int rootKind = root->Meta & KindMask;\n",
+        "            uint curHandle = rootKind == KindLeaf ? NoHandle : FindChild( root, rootKind, firstByte );\n"
+      ]
+    },
+    {
+      "line": 1263,
+      "remove": 4,
+      "insert": [
+        "            if ( curHandle == NoHandle )\n",
+        "            {\n",
+        "                uint leafHandle = NewLeaf( keyPtr, keyLen, value );\n",
+        "                _rootHandle = AddChild( _rootHandle, root, firstByte, leafHandle, out NodeHeader* newRoot );\n",
+        "                newRoot->SubtreeCount++;\n"
+      ]
+    },
+    {
+      "line": 1268,
+      "remove": 27,
+      "insert": [
+        "                return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1297,
+      "remove": 2,
+      "insert": [
+        "            // The path down from the root: pathPtrs[i] reaches pathPtrs[i + 1] by the byte pathBytes[i].\n",
+        "            NodeHeader** pathPtrs = stackalloc NodeHeader*[PathCapacity];\n",
+        "            byte* pathBytes = stackalloc byte[PathCapacity];\n"
+      ]
+    },
+    {
+      "line": 1301,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "            if ( IsValueLeaf( curHandle ) )\n",
+        "            {\n",
+        "                return Done( InsertAtValueLeaf( pathPtrs, 0, curHandle, keyPtr, 0, keyLen, value ) );\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1302,
+      "remove": 2,
+      "insert": [
+        "            NodeHeader* cur = GetPtr( arena, curHandle );\n"
+      ]
+    },
+    {
+      "line": 1307,
+      "remove": 1,
+      "insert": [
+        "            // Walk down the tree. cur is pathPtrs[depth], and its label starts at keyPtr[pos].\n",
+        "            while ( true )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1312,
+      "remove": 2,
+      "insert": [
+        "                byte* curLabel = GetLabelPtr( cur, curMeta );\n",
+        "                int match = maxCmp > 1 ? CommonPrefixLenFrom1( curLabel, keyPtr + pos, maxCmp ) : 1;\n"
+      ]
+    },
+    {
+      "line": 1315,
+      "remove": 3,
+      "insert": [
+        "                if ( match < labelLen )\n",
+        "                {\n",
+        "                    // Split cur's edge at `match`. cur is pathPtrs[depth]; its parent pathPtrs[depth - 1]\n",
+        "                    // reaches it by the byte pathBytes[depth - 1], and the split node takes its place there.\n",
+        "                    // Everything is allocated before cur changes, so a failed allocation leaves the tree as it was.\n",
+        "                    uint splitHandle = AllocNode( KindNode8, out NodeHeader* split );\n"
+      ]
+    },
+    {
+      "line": 1319,
+      "remove": 0,
+      "insert": [
+        "                    bool newEndsHere = match == rem;\n"
+      ]
+    },
+    {
+      "line": 1321,
+      "remove": 1,
+      "insert": [
+        "                    *( ulong* ) (( byte* ) split + Node8KeysOffset) = AllOnes;\n",
+        "                    split->Meta = newEndsHere ? ( byte ) (KindNode8 | HasValueFlag) : KindNode8;\n",
+        "                    split->Value = newEndsHere ? value : 0;\n",
+        "                    split->ChildCount = newEndsHere ? ( ushort ) 1 : ( ushort ) 2;\n",
+        "                    InitLabel( split, KindNode8, curLabel, match );\n"
+      ]
+    },
+    {
+      "line": 1323,
+      "remove": 1,
+      "insert": [
+        "                    uint oldHandle = curHandle;\n",
+        "                    uint leafHandle;\n",
+        "                    if ( (curMeta & KindMask) == KindLeaf && labelLen - match == 1 )\n",
+        "                    {\n",
+        "                        // A leaf left with only its edge byte becomes a value leaf.\n",
+        "                        oldHandle = SplitToValueLeaf( curHandle, cur, keyPtr + pos + match, newEndsHere ? 0 : rem - match, value, out leafHandle );\n",
+        "                    }\n",
+        "                    else\n",
+        "                    {\n",
+        "                        leafHandle = newEndsHere ? NoHandle : NewLeaf( keyPtr + pos + match, rem - match, value );\n",
+        "                        ShrinkLabel( cur, match ); // allocates, if at all, before it changes cur\n",
+        "                    }\n",
+        "\n",
+        "                    byte* sKeys = ( byte* ) split + Node8KeysOffset;\n",
+        "                    uint* sChildren = ( uint* ) (( byte* ) split + Node8ChildrenOffset);\n",
+        "                    if ( newEndsHere )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1325,
+      "remove": 21,
+      "insert": [
+        "                        sKeys[0] = bOld;\n",
+        "                        sChildren[0] = oldHandle;\n",
+        "                    }\n",
+        "                    else\n",
+        "                    {\n",
+        "                        // Branch into cur and the new leaf.\n"
+      ]
+    },
+    {
+      "line": 1347,
+      "remove": 8,
+      "insert": [
+        "                        if ( bOld < bNew )\n",
+        "                        {\n",
+        "                            sKeys[0] = bOld;\n",
+        "                            sChildren[0] = oldHandle;\n",
+        "                            sKeys[1] = bNew;\n",
+        "                            sChildren[1] = leafHandle;\n",
+        "                        }\n",
+        "                        else\n",
+        "                        {\n",
+        "                            sKeys[0] = bNew;\n",
+        "                            sChildren[0] = leafHandle;\n",
+        "                            sKeys[1] = bOld;\n",
+        "                            sChildren[1] = oldHandle;\n"
+      ]
+    },
+    {
+      "line": 1358,
+      "remove": 3,
+      "insert": [
+        "                    ReplaceChild( pathPtrs[depth - 1], pathBytes[depth - 1], splitHandle );\n",
+        "\n",
+        "                    // Every ancestor of split gains the new key.\n",
+        "                    for ( int i = 0; i < depth; i++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1363,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1368,
+      "remove": 2,
+      "insert": [
+        "                if ( pos == keyLen )\n",
+        "                {\n",
+        "                    if ( (curMeta & HasValueFlag) != 0 )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1371,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                        return Done( false );\n"
+      ]
+    },
+    {
+      "line": 1373,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    cur->Meta = ( byte ) (curMeta | HasValueFlag);\n"
+      ]
+    },
+    {
+      "line": 1375,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    for ( int i = 0; i <= depth; i++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1378,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1381,
+      "remove": 0,
+      "insert": [
+        "                // The key goes on past cur's label: look for the child at its next byte.\n"
+      ]
+    },
+    {
+      "line": 1382,
+      "remove": 2,
+      "insert": [
+        "                int curKind = curMeta & KindMask;\n",
+        "                uint nextHandle = curKind == KindLeaf ? NoHandle : FindChild( cur, curKind, nextB );\n"
+      ]
+    },
+    {
+      "line": 1385,
+      "remove": 11,
+      "insert": [
+        "                if ( nextHandle == NoHandle )\n",
+        "                {\n",
+        "                    uint leafHandle = NewLeaf( keyPtr + pos, keyLen - pos, value );\n",
+        "                    uint newCurHandle = AddChild( curHandle, cur, nextB, leafHandle, out NodeHeader* newCur );\n",
+        "                    if ( newCurHandle != curHandle )\n",
+        "                    {\n",
+        "                        ReplaceChild( pathPtrs[depth - 1], pathBytes[depth - 1], newCurHandle );\n"
+      ]
+    },
+    {
+      "line": 1398,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    for ( int i = 0; i <= depth; i++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1401,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    return Done( true );\n",
+        "                }\n",
+        "\n",
+        "                if ( IsValueLeaf( nextHandle ) )\n",
+        "                {\n",
+        "                    return Done( InsertAtValueLeaf( pathPtrs, depth, nextHandle, keyPtr, pos, keyLen, value ) );\n"
+      ]
+    },
+    {
+      "line": 1407,
+      "remove": 1,
+      "insert": [
+        "                cur = GetPtr( arena, curHandle );\n"
+      ]
+    },
+    {
+      "line": 1413,
+      "remove": 4,
+      "insert": [
+        "    // For an edge split that leaves the regular leaf cur with only its edge byte: returns the value leaf\n",
+        "    // that replaces cur, and creates the new key's leaf from newKey[0..newLen-1] (none if newLen is 0).\n",
+        "    // cur is freed after the allocations, except when the new leaf is a regular leaf with an inline label:\n",
+        "    // then cur is freed first, and the new leaf takes its slot and cannot fail.\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private uint SplitToValueLeaf( uint curHandle, NodeHeader* cur, byte* newKey, int newLen, long value, out uint leafHandle )\n",
+        "    {\n",
+        "        uint valueLeaf = AllocValueLeaf( cur->Value );\n"
+      ]
+    },
+    {
+      "line": 1418,
+      "remove": 5,
+      "insert": [
+        "        if ( newLen >= 2 && newLen <= InlineCap( KindLeaf ) )\n",
+        "        {\n",
+        "            FreeNodeFull( curHandle, cur );\n",
+        "            leafHandle = NewLeaf( newKey, newLen, value );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            leafHandle = newLen == 0 ? NoHandle : NewLeaf( newKey, newLen, value );\n",
+        "            FreeNodeFull( curHandle, cur );\n"
+      ]
+    },
+    {
+      "line": 1425,
+      "remove": 2,
+      "insert": [
+        "        return valueLeaf;\n",
+        "    }\n"
+      ]
+    },
+    {
+      "line": 1428,
+      "remove": 1,
+      "insert": [
+        "    // Insert where the key's next edge, the byte keyPtr[pos], leads from path[depth] to the value\n",
+        "    // leaf `vh` (path[0..depth] are the nodes on the way down, path[0] the root).\n",
+        "    private bool InsertAtValueLeaf( NodeHeader** path, int depth, uint vh, byte* keyPtr, int pos, int keyLen, long value )\n",
+        "    {\n",
+        "        long* slot = _vals + (vh & ValueMask);\n",
+        "        if ( pos + 1 == keyLen )\n",
+        "        {\n",
+        "            *slot = value;\n",
+        "\n",
+        "            return false;\n",
+        "        }\n",
+        "\n",
+        "        // The key continues below the leaf: it becomes a Node8 that keeps its value and gets one child.\n",
+        "        // Everything is allocated before the tree changes, so a failed allocation leaves it as it was.\n",
+        "        uint nodeHandle = AllocNode( KindNode8, out NodeHeader* n8 );\n",
+        "        n8->SubtreeCount = 2;\n",
+        "        n8->ChildCount = 1;\n",
+        "        n8->Meta = KindNode8 | HasValueFlag;\n",
+        "        n8->Value = *slot;\n",
+        "        n8->LabelLen = 1;\n",
+        "        (( byte* ) n8)[LabelOffset] = keyPtr[pos];\n",
+        "        *( ulong* ) (( byte* ) n8 + Node8KeysOffset) = AllOnes;\n",
+        "        (( byte* ) n8 + Node8KeysOffset)[0] = keyPtr[pos + 1];\n",
+        "\n",
+        "        uint childHandle = vh;\n",
+        "        if ( keyLen - pos - 1 == 1 )\n",
+        "        {\n",
+        "            // The child is a value leaf too: it takes over this slot (the old value is in the Node8 now).\n",
+        "            *slot = value;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            childHandle = NewLeaf( keyPtr + pos + 1, keyLen - pos - 1, value );\n",
+        "            FreeValueLeaf( vh );\n",
+        "        }\n",
+        "\n",
+        "        (( uint* ) (( byte* ) n8 + Node8ChildrenOffset))[0] = childHandle;\n",
+        "        ReplaceChild( path[depth], keyPtr[pos], nodeHandle );\n",
+        "\n",
+        "        for ( int i = 0; i <= depth; i++ )\n",
+        "        {\n",
+        "            path[i]->SubtreeCount++;\n",
+        "        }\n",
+        "\n",
+        "        return true;\n",
+        "    }\n",
+        "\n",
+        "    public bool Remove( ReadOnlySpan<byte> key )\n",
+        "    {\n",
+        "        int keyLen = key.Length;\n",
+        "        if ( keyLen > MaxKeyLength )\n",
+        "        {\n",
+        "            return Done( false ); // never inserted; also keeps the path buffers in bounds\n",
+        "        }\n",
+        "\n",
+        "        EnsureRoom( );\n",
+        "\n",
+        "        byte* arena = _arena;\n",
+        "        NodeHeader* root = GetPtr( arena, _rootHandle );\n",
+        "\n",
+        "        if ( keyLen == 0 )\n",
+        "        {\n",
+        "            if ( (root->Meta & HasValueFlag) == 0 )\n",
+        "            {\n",
+        "                return Done( false );\n",
+        "            }\n",
+        "\n",
+        "            root->Meta &= unchecked(( byte ) ~HasValueFlag);\n",
+        "            root->SubtreeCount--;\n",
+        "\n",
+        "            return Done( true );\n",
+        "        }\n",
+        "\n",
+        "        int rootKind = root->Meta & KindMask;\n",
+        "        if ( rootKind == KindLeaf )\n",
+        "        {\n",
+        "            return Done( false );\n",
+        "        }\n",
+        "\n",
+        "        fixed ( byte* keyPtr = key )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 1431,
+      "remove": 2,
+      "insert": [
+        "            uint curHandle = FindChild( root, rootKind, firstByte );\n",
+        "            if ( curHandle == NoHandle )\n",
+        "            {\n",
+        "                return Done( false );\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 1434,
+      "remove": 2,
+      "insert": [
+        "            // The path down from the root: pathPtrs[i] reaches pathPtrs[i + 1] by the byte pathBytes[i].\n",
+        "            NodeHeader** pathPtrs = stackalloc NodeHeader*[PathCapacity];\n",
+        "            byte* pathBytes = stackalloc byte[PathCapacity];\n"
+      ]
+    },
+    {
+      "line": 1440,
+      "remove": 1,
+      "insert": [
+        "            if ( IsValueLeaf( curHandle ) )\n",
+        "            {\n",
+        "                if ( keyLen != 1 )\n",
+        "                {\n",
+        "                    return Done( false );\n",
+        "                }\n",
+        "\n",
+        "                FreeValueLeaf( curHandle );\n",
+        "                goto RemoveFromParent; // the leaf at depth 1; its parent is the root (parentHandle)\n",
+        "            }\n",
+        "\n",
+        "            NodeHeader* cur = GetPtr( arena, curHandle );\n"
+      ]
+    },
+    {
+      "line": 1444,
+      "remove": 1,
+      "insert": [
+        "            // Walk down the tree. cur is pathPtrs[depth], and its label starts at keyPtr[pos].\n",
+        "            while ( true )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1447,
+      "remove": 1,
+      "insert": [
+        "                if ( nextPos > keyLen )\n",
+        "                {\n",
+        "                    return Done( false );\n",
+        "                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1449,
+      "remove": 2,
+      "insert": [
+        "                if ( labelLen > 1 && !BytesEqual( GetLabelPtr( cur, curMeta ) + 1, keyPtr + pos + 1, labelLen - 1 ) )\n",
+        "                {\n",
+        "                    return Done( false );\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1453,
+      "remove": 1,
+      "insert": [
+        "                if ( pos == keyLen )\n",
+        "                {\n",
+        "                    break;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1455,
+      "remove": 2,
+      "insert": [
+        "                int curKind = curMeta & KindMask;\n",
+        "                if ( curKind == KindLeaf )\n",
+        "                {\n",
+        "                    return Done( false );\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1459,
+      "remove": 2,
+      "insert": [
+        "                uint nextHandle = FindChild( cur, curKind, nextB );\n",
+        "                if ( nextHandle == NoHandle )\n",
+        "                {\n",
+        "                    return Done( false );\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1465,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                if ( IsValueLeaf( nextHandle ) )\n",
+        "                {\n",
+        "                    if ( pos + 1 != keyLen )\n",
+        "                    {\n",
+        "                        return Done( false );\n",
+        "                    }\n",
+        "\n",
+        "                    FreeValueLeaf( nextHandle );\n",
+        "                    goto RemoveFromParent; // the leaf at the new depth; its parent is cur (parentHandle)\n",
+        "                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1466,
+      "remove": 1,
+      "insert": [
+        "                cur = GetPtr( arena, curHandle );\n"
+      ]
+    },
+    {
+      "line": 1470,
+      "remove": 0,
+      "insert": [
+        "            // The key ends at cur: remove its value.\n"
+      ]
+    },
+    {
+      "line": 1471,
+      "remove": 1,
+      "insert": [
+        "            if ( (targetMeta & HasValueFlag) == 0 )\n",
+        "            {\n",
+        "                return Done( false );\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 1474,
+      "remove": 1,
+      "insert": [
+        "            if ( childCount >= 2 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1476,
+      "remove": 1,
+      "insert": [
+        "                cur->Meta = ( byte ) (targetMeta & ~HasValueFlag);\n"
+      ]
+    },
+    {
+      "line": 1478,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                for ( int i = 0; i < depth; i++ )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1481,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1484,
+      "remove": 1,
+      "insert": [
+        "            if ( childCount == 1 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1486,
+      "remove": 4,
+      "insert": [
+        "                uint soleChildHandle = MergeIntoChild( curHandle, cur );\n",
+        "                ReplaceChild( pathPtrs[depth - 1], pathBytes[depth - 1], soleChildHandle );\n"
+      ]
+    },
+    {
+      "line": 1491,
+      "remove": 2,
+      "insert": [
+        "                for ( int i = 0; i < depth; i++ )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1495,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1499,
+      "remove": 1,
+      "insert": [
+        "            FreeNodeFull( curHandle, cur );\n"
+      ]
+    },
+    {
+      "line": 1501,
+      "remove": 0,
+      "insert": [
+        "        RemoveFromParent:\n",
+        "            // Reached for a removed leaf (value leaf or regular leaf), already freed. `depth` is the leaf's\n",
+        "            // depth: its parent is pathPtrs[depth - 1], with handle `parentHandle`, and pathBytes[depth - 1]\n",
+        "            // is the edge byte from the parent to the leaf. pathPtrs[0 .. depth - 1] are the leaf's ancestors.\n"
+      ]
+    },
+    {
+      "line": 1504,
+      "remove": 1,
+      "insert": [
+        "            uint newParentHandle = RemoveChild( parentHandle, parentPtr, parentEdgeByte, out NodeHeader* newParentPtr );\n"
+      ]
+    },
+    {
+      "line": 1506,
+      "remove": 2,
+      "insert": [
+        "            // If RemoveChild demoted the parent to a new node, link that node in its place.\n",
+        "            if ( newParentHandle != parentHandle )\n",
+        "            {\n",
+        "                if ( parentDepth == 0 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1509,
+      "remove": 2,
+      "insert": []
+    },
+    {
+      "line": 1512,
+      "remove": 0,
+      "insert": [
+        "                else\n",
+        "                {\n",
+        "                    ReplaceChild( pathPtrs[parentDepth - 1], pathBytes[parentDepth - 1], newParentHandle );\n",
+        "                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1517,
+      "remove": 1,
+      "insert": [
+        "            for ( int i = 0; i <= parentDepth; i++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1521,
+      "remove": 2,
+      "insert": [
+        "            if ( parentDepth > 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1524,
+      "remove": 7,
+      "insert": [
+        "                if ( (pMeta & KindMask) == KindLeaf )\n",
+        "                {\n",
+        "                    // The parent lost its last child; with only its edge byte as label it becomes a value leaf.\n",
+        "                    if ( parentPtr->LabelLen == 1 )\n",
+        "                    {\n",
+        "                        ReplaceChild( pathPtrs[parentDepth - 1], pathBytes[parentDepth - 1], ToValueLeaf( parentHandle, parentPtr ) );\n",
+        "                    }\n",
+        "                }\n",
+        "                else if ( (pMeta & HasValueFlag) == 0 && parentPtr->ChildCount == 1 )\n",
+        "                {\n",
+        "                    // A non-root parent with no key and one child is merged into that child.\n",
+        "                    uint soleChildHandle = MergeIntoChild( parentHandle, parentPtr );\n",
+        "                    ReplaceChild( pathPtrs[parentDepth - 1], pathBytes[parentDepth - 1], soleChildHandle );\n"
+      ]
+    },
+    {
+      "line": 1534,
+      "remove": 1,
+      "insert": [
+        "            return Done( true );\n"
+      ]
+    },
+    {
+      "line": 1540,
+      "remove": 2,
+      "insert": [
+        "    public int NodeCount( )\n",
+        "    {\n",
+        "        return Done( CountNodes( _arena, GetPtr( _arena, _rootHandle ) ) );\n"
+      ]
+    },
+    {
+      "line": 1544,
+      "remove": 3,
+      "insert": [
+        "    private static int CountChild( byte* arena, uint h )\n",
+        "    {\n",
+        "        return IsNode( h ) ? CountNodes( arena, GetPtr( arena, h ) ) : 1;\n",
+        "    }\n",
+        "\n",
+        "    private static int ChildHeight( byte* arena, uint h )\n",
+        "    {\n",
+        "        return IsNode( h ) ? ComputeHeight( arena, GetPtr( arena, h ) ) : 0;\n",
+        "    }\n",
+        "\n",
+        "    private static int CountNodes( byte* arena, NodeHeader* node )\n",
+        "    {\n",
+        "        int kind = node->Meta & KindMask;\n",
+        "        if ( kind == KindLeaf )\n",
+        "        {\n",
+        "            return 1;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 1549,
+      "remove": 2,
+      "insert": [
+        "        if ( kind <= KindNode16 )\n",
+        "        {\n",
+        "            uint* children = ( uint* ) (( byte* ) node + (kind == KindNode8 ? Node8ChildrenOffset : Node16ChildrenOffset));\n"
+      ]
+    },
+    {
+      "line": 1552,
+      "remove": 2,
+      "insert": [
+        "            for ( int i = 0; i < cnt; i++ )\n",
+        "            {\n",
+        "                total += CountChild( arena, children[i] );\n"
+      ]
+    },
+    {
+      "line": 1555,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1557,
+      "remove": 5,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            ulong* bm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n",
+        "            byte* idxTbl = ( byte* ) node + Node48IndexOffset;\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n",
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1564,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 1567,
+      "remove": 1,
+      "insert": [
+        "                    total += CountChild( arena, children[idxTbl[k]] );\n"
+      ]
+    },
+    {
+      "line": 1570,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1572,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // Node256\n"
+      ]
+    },
+    {
+      "line": 1573,
+      "remove": 3,
+      "insert": [
+        "            ulong* bm = ( ulong* ) (( byte* ) node + Node256BitmapOffset);\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node256ChildrenOffset);\n",
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1578,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 1581,
+      "remove": 1,
+      "insert": [
+        "                    total += CountChild( arena, children[k] );\n"
+      ]
+    },
+    {
+      "line": 1584,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1588,
+      "remove": 2,
+      "insert": [
+        "    public int Height( )\n",
+        "    {\n",
+        "        return Done( ComputeHeight( _arena, GetPtr( _arena, _rootHandle ) ) );\n"
+      ]
+    },
+    {
+      "line": 1592,
+      "remove": 3,
+      "insert": [
+        "    private static int ComputeHeight( byte* arena, NodeHeader* node )\n",
+        "    {\n",
+        "        int kind = node->Meta & KindMask;\n",
+        "        if ( kind == KindLeaf )\n",
+        "        {\n",
+        "            return 0;\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 1597,
+      "remove": 2,
+      "insert": [
+        "        if ( kind <= KindNode16 )\n",
+        "        {\n",
+        "            uint* children = ( uint* ) (( byte* ) node + (kind == KindNode8 ? Node8ChildrenOffset : Node16ChildrenOffset));\n"
+      ]
+    },
+    {
+      "line": 1600,
+      "remove": 3,
+      "insert": [
+        "            for ( int i = 0; i < cnt; i++ )\n",
+        "            {\n",
+        "                int h = 1 + ChildHeight( arena, children[i] );\n",
+        "                if ( h > best )\n",
+        "                {\n",
+        "                    best = h;\n",
+        "                }\n"
+      ]
+    },
+    {
+      "line": 1604,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1606,
+      "remove": 5,
+      "insert": [
+        "\n",
+        "        if ( kind == KindNode48 )\n",
+        "        {\n",
+        "            ulong* bm = ( ulong* ) (( byte* ) node + Node48BitmapOffset);\n",
+        "            byte* idxTbl = ( byte* ) node + Node48IndexOffset;\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node48ChildrenOffset);\n",
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1613,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 1616,
+      "remove": 2,
+      "insert": [
+        "                    int h = 1 + ChildHeight( arena, children[idxTbl[k]] );\n",
+        "                    if ( h > best )\n",
+        "                    {\n",
+        "                        best = h;\n",
+        "                    }\n"
+      ]
+    },
+    {
+      "line": 1620,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1622,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // Node256\n"
+      ]
+    },
+    {
+      "line": 1623,
+      "remove": 3,
+      "insert": [
+        "            ulong* bm = ( ulong* ) (( byte* ) node + Node256BitmapOffset);\n",
+        "            uint* children = ( uint* ) (( byte* ) node + Node256ChildrenOffset);\n",
+        "            for ( int w = 0; w < 4; w++ )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1628,
+      "remove": 2,
+      "insert": [
+        "                while ( bits != 0 )\n",
+        "                {\n",
+        "                    int k = baseKey + BitOperations.TrailingZeroCount( bits );\n"
+      ]
+    },
+    {
+      "line": 1631,
+      "remove": 2,
+      "insert": [
+        "                    int h = 1 + ChildHeight( arena, children[k] );\n",
+        "                    if ( h > best )\n",
+        "                    {\n",
+        "                        best = h;\n",
+        "                    }\n"
+      ]
+    },
+    {
+      "line": 1635,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    }
+  ]
+}

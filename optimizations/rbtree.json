@@ -1,0 +1,928 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/rbtree/solutions/gemini-4-neon_high/csharp/RBTree.cs",
+  "source_sha256": "9ec2843ee894865030dd66bec81e88198f1dbedcd5aa6fa9c7dd0875badcf19a",
+  "result_sha256": "e729b89a27c4950157a6d5e9a60b591e0986bafd3a2068767ba241cfa10310dc",
+  "hunks": [
+    {
+      "line": 2,
+      "remove": 0,
+      "insert": [
+        "using System.Diagnostics;\n"
+      ]
+    },
+    {
+      "line": 4,
+      "remove": 0,
+      "insert": [
+        "using System.Runtime.Intrinsics.X86;\n"
+      ]
+    },
+    {
+      "line": 5,
+      "remove": 0,
+      "insert": [
+        "// Red-black tree from long keys to long values.\n",
+        "//\n",
+        "// Storage: nodes are 16-byte {Key, Left, Right} records in one native array, and values sit in a\n",
+        "// parallel native array, so a search touches only keys and links (half the cache footprint of\n",
+        "// 32-byte nodes with 8-byte pointers). Children are 32-bit links counted in 8-byte units, so a\n",
+        "// node's fields are one scaled-index load away.\n",
+        "//\n",
+        "// Nodes are packed 31 to a 512-byte block (one slot left empty). With a dense array, nodes allocated\n",
+        "// 2^k apart sit a multiple of 4 KiB apart and compete for the same L1 cache set; ascending inserts\n",
+        "// build exactly such a right spine, which then misses L1 on every descent. The gap breaks the stride.\n",
+        "//\n",
+        "// Colors are kept on the edges: bit 31 of a link is the color of the child it points to (1 = red).\n",
+        "// Rebalancing can therefore read the color of an uncle or of nephews from a node it already holds,\n",
+        "// instead of loading those nodes (usually cache misses in a large tree).\n",
+        "//\n",
+        "// Node 0 is a header whose Left link is the root (always black), so every node, the root included,\n",
+        "// has a parent link and rotations need no root special case. Link 0 also means \"no child\".\n",
+        "//\n",
+        "// Lifetime: the finalizer frees the native memory. The methods copy the native pointers into locals\n",
+        "// and can stop using `this` before they are done with them, so a caller holding no other reference\n",
+        "// could see the object collected, and the memory freed, in the middle of a call. Every public method\n",
+        "// that touches native memory therefore runs GC.KeepAlive(this) after its last native access: TryGet\n",
+        "// before each of its returns, the others after calling their *Core method.\n"
+      ]
+    },
+    {
+      "line": 6,
+      "remove": 10,
+      "insert": [
+        "public sealed unsafe class RBTree\n",
+        "{\n",
+        "    // Node fields, at the byte address nodes + link * 8: Key (+0), Left link (+8), Right link (+12).\n",
+        "    [StructLayout( LayoutKind.Sequential )]\n",
+        "    private struct Node\n",
+        "    {\n",
+        "        public long Key;\n",
+        "        public uint Left;\n",
+        "        public uint Right;\n"
+      ]
+    },
+    {
+      "line": 18,
+      "remove": 4,
+      "insert": [
+        "    // Links: bit 31 is the color of the child, the other bits address it.\n",
+        "    private const uint Red = 0x8000_0000u;\n",
+        "    private const uint LinkMask = 0x7FFF_FFFFu;\n",
+        "    private const ulong BothLinksMask = 0x7FFF_FFFF_7FFF_FFFFul;\n",
+        "\n",
+        "    // Path entries (Insert and Remove): a node's link with the direction taken from it in bit 31.\n",
+        "    private const int DirShift = 31;\n",
+        "    private const uint WentRight = 1u << DirShift;\n",
+        "    private const uint EntryMask = ~WentRight;\n",
+        "\n",
+        "    private const uint NodeWords = 2;          // 8-byte words per node\n",
+        "    private const uint BlockWords = 64;        // words per block of 31 nodes\n",
+        "    private const uint InitialWords = BlockWords * 2;\n",
+        "\n",
+        "    // Deepest possible path: at most 2 * log2(2^31) = 62 levels, plus the header.\n",
+        "    private const int MaxPath = 64;\n",
+        "\n",
+        "    // Every link must fit in 31 bits. On 32-bit platforms the node array (8 bytes per word) must\n",
+        "    // also stay addressable, so the cap is lower there. IntPtr.Size is a JIT-time constant.\n",
+        "    private static uint MaxWords => IntPtr.Size == 8 ? 1u << 31 : 1u << 28;\n",
+        "\n",
+        "    private byte* _nodes;\n",
+        "    private byte* _values; // parallel to _nodes, see ValueAt\n",
+        "    private uint _bump;    // link of the first never-used node\n",
+        "    private uint _limit;   // words allocated (a multiple of BlockWords)\n",
+        "    private uint _free;    // head of the free list (linked through Left), 0 = empty\n"
+      ]
+    },
+    {
+      "line": 23,
+      "remove": 0,
+      "insert": [
+        "    private uint* _path;   // descent path scratch for Insert and Remove (writers need exclusive access anyway)\n"
+      ]
+    },
+    {
+      "line": 24,
+      "remove": 5,
+      "insert": [
+        "    public RBTree( )\n",
+        "    {\n",
+        "        _nodes = ( byte* ) NativeMemory.Alloc( InitialWords * 8 );\n",
+        "        _values = ( byte* ) NativeMemory.Alloc( InitialWords * 4 );\n",
+        "        _path = ( uint* ) NativeMemory.Alloc( MaxPath * sizeof( uint ) );\n"
+      ]
+    },
+    {
+      "line": 30,
+      "remove": 2,
+      "insert": [
+        "        *( Node* ) _nodes = default; // header of an empty tree\n",
+        "        _limit = InitialWords;\n",
+        "        _bump = NodeWords;\n"
+      ]
+    },
+    {
+      "line": 34,
+      "remove": 11,
+      "insert": [
+        "    ~RBTree( )\n",
+        "    {\n",
+        "        NativeMemory.Free( _nodes );\n",
+        "        NativeMemory.Free( _values );\n",
+        "        NativeMemory.Free( _path );\n",
+        "\n",
+        "        _nodes = null;\n",
+        "        _values = null;\n",
+        "        _path = null;\n"
+      ]
+    },
+    {
+      "line": 47,
+      "remove": 2,
+      "insert": [
+        "    public int Count\n",
+        "    {\n",
+        "        [MethodImpl( MethodImplOptions.AggressiveInlining )]\n"
+      ]
+    },
+    {
+      "line": 52,
+      "remove": 6,
+      "insert": [
+        "    // Field accessors for the node with (color-free) link x. They are written as fresh address\n",
+        "    // expressions so that the JIT folds each into a scaled-index load instead of computing the\n",
+        "    // node address first (one more step on the dependent chain of a descent).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static Node* At( byte* nodes, uint x ) => ( Node* ) (nodes + ( nuint ) x * 8);\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static long KeyOf( byte* nodes, uint x ) => *( long* ) (nodes + ( nuint ) x * 8);\n",
+        "\n",
+        "    // Both links in one load; take them apart with Child.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static ulong LinksOf( byte* nodes, uint x ) => *( ulong* ) (nodes + ( nuint ) x * 8 + 8);\n",
+        "\n",
+        "    // Child d (0 = left, 1 = right) of a link pair loaded by LinksOf, selected without a branch.\n",
+        "    // Left is the uint at the lower address, which is the low half of the pair only on\n",
+        "    // little-endian machines. IsLittleEndian is a JIT-time constant, so this stays one shift.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint Child( ulong links, uint d )\n",
+        "    {\n",
+        "        if ( !BitConverter.IsLittleEndian )\n",
+        "        {\n",
+        "            d ^= 1;\n"
+      ]
+    },
+    {
+      "line": 59,
+      "remove": 6,
+      "insert": [
+        "\n",
+        "        return ( uint ) (links >> ( int ) (d << 5));\n"
+      ]
+    },
+    {
+      "line": 67,
+      "remove": 15,
+      "insert": [
+        "    // The two links as an array: [0] = left, [1] = right.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint* LinksPtr( byte* nodes, uint x ) => ( uint* ) (nodes + ( nuint ) x * 8 + 8);\n",
+        "\n",
+        "    // The value of the node with link x (values are 8 bytes, nodes 16).\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static long* ValueAt( byte* values, uint x ) => ( long* ) (values + ( nuint ) x * 4);\n",
+        "\n",
+        "    // The child slot that path entry e went through.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint* Slot( byte* nodes, uint e ) => LinksPtr( nodes, e & EntryMask ) + (e >> DirShift);\n",
+        "\n",
+        "    // The root link, kept in the header's Left slot.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static uint RootOf( byte* nodes )\n",
+        "    {\n",
+        "        uint root = (( Node* ) nodes)->Left;\n",
+        "        Debug.Assert( (root & Red) == 0, \"the root is always black\" );\n",
+        "\n",
+        "        return root;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void Grow( )\n",
+        "    {\n",
+        "        uint words = _limit;\n",
+        "        if ( words >= MaxWords )\n",
+        "        {\n",
+        "            throw new InvalidOperationException( \"RBTree is full\" );\n"
+      ]
+    },
+    {
+      "line": 84,
+      "remove": 3,
+      "insert": [
+        "        words *= 2;\n"
+      ]
+    },
+    {
+      "line": 88,
+      "remove": 2,
+      "insert": [
+        "        // Plain realloc: large blocks are remapped rather than copied. Each field is assigned as\n",
+        "        // soon as its block is reallocated, so if the second Realloc throws OutOfMemoryException\n",
+        "        // both still point to live blocks and _limit still describes the smaller size.\n",
+        "        _nodes = ( byte* ) NativeMemory.Realloc( _nodes, checked(( nuint ) words * 8) );\n",
+        "        _values = ( byte* ) NativeMemory.Realloc( _values, checked(( nuint ) words * 4) );\n",
+        "        _limit = words;\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryGet( long key, out long value )\n",
+        "    {\n",
+        "        // GC.KeepAlive sits before each return rather than in a wrapper: constant returns let the\n",
+        "        // inlined lookup branch straight into the caller's test of the result.\n",
+        "        byte* nodes = _nodes;\n",
+        "        uint x = RootOf( nodes );\n",
+        "        while ( x != 0 )\n",
+        "        {\n",
+        "            ulong links = LinksOf( nodes, x ) & BothLinksMask;\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( key == k )\n",
+        "            {\n",
+        "                value = *ValueAt( _values, x );\n",
+        "                GC.KeepAlive( this ); // see \"Lifetime\" above\n",
+        "\n",
+        "                return true;\n",
+        "            }\n",
+        "\n",
+        "            x = Child( links, Unsafe.BitCast<bool, byte>( key > k ) );\n"
+      ]
+    },
+    {
+      "line": 92,
+      "remove": 4,
+      "insert": [
+        "        value = 0;\n",
+        "        GC.KeepAlive( this ); // see \"Lifetime\" above\n"
+      ]
+    },
+    {
+      "line": 97,
+      "remove": 14,
+      "insert": []
+    },
+    {
+      "line": 114,
+      "remove": 10,
+      "insert": [
+        "    public bool Insert( long key, long value )\n",
+        "    {\n",
+        "        bool added = InsertCore( key, value );\n",
+        "        GC.KeepAlive( this ); // see \"Lifetime\" above\n",
+        "\n",
+        "        return added;\n",
+        "    }\n",
+        "\n",
+        "    private bool InsertCore( long key, long value )\n",
+        "    {\n",
+        "        if ( _free == 0 && _bump >= _limit )\n",
+        "        {\n",
+        "            // No free node. Handled out of line, so that the descent below contains no call (a call\n",
+        "            // would make the JIT keep the loop's variables on the stack).\n",
+        "            return InsertIntoFullPool( key, value );\n",
+        "        }\n",
+        "\n",
+        "        byte* nodes = _nodes;\n",
+        "        byte* values = _values;\n",
+        "\n",
+        "        // path[i] = entry of the i-th node on the way down; path[0] = header. It lives in the object\n",
+        "        // rather than in a stackalloc, which saves the stack probe and the stack-cookie check on\n",
+        "        // every call.\n",
+        "        uint* path = _path;\n",
+        "        path[0] = 0;\n",
+        "        nint sp = 1;\n",
+        "        uint x = RootOf( nodes );\n",
+        "        while ( x != 0 )\n",
+        "        {\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( key == k )\n",
+        "            {\n",
+        "                *ValueAt( values, x ) = value;\n",
+        "\n",
+        "                return false;\n",
+        "            }\n",
+        "\n",
+        "            Debug.Assert( sp < MaxPath );\n",
+        "            if ( key > k )\n",
+        "            {\n",
+        "                path[sp++] = x | WentRight;\n",
+        "                x = LinksPtr( nodes, x )[1] & LinkMask;\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                path[sp++] = x;\n",
+        "                x = LinksPtr( nodes, x )[0] & LinkMask;\n",
+        "            }\n",
+        "        }\n",
+        "\n",
+        "        // Take a free node, or else the next never-used one.\n",
+        "        uint z = _free;\n",
+        "        if ( z != 0 )\n",
+        "        {\n",
+        "            _free = At( nodes, z )->Left;\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            z = _bump;\n",
+        "            uint next = z + NodeWords;\n",
+        "            if ( (next & (BlockWords - 1)) == BlockWords - 2 )\n",
+        "            {\n",
+        "                next += 2; // skip the block's empty slot\n",
+        "            }\n",
+        "\n",
+        "            _bump = next;\n",
+        "        }\n",
+        "\n",
+        "        At( nodes, z )->Key = key;\n",
+        "        *( ulong* ) LinksPtr( nodes, z ) = 0; // no children\n",
+        "        *ValueAt( values, z ) = value;\n",
+        "        _count++;\n",
+        "\n",
+        "        if ( sp == 1 )\n",
+        "        {\n",
+        "            (( Node* ) nodes)->Left = z; // the first node: a black root\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 127,
+      "remove": 3,
+      "insert": [
+        "        // Attach z as a red leaf.\n",
+        "        *Slot( nodes, path[sp - 1] ) = z | Red;\n"
+      ]
+    },
+    {
+      "line": 131,
+      "remove": 5,
+      "insert": [
+        "        // Bottom-up fixup. path[sp - 1] is the parent of a red node; path[0] (the header) is never\n",
+        "        // the parent of a red node, because the root is black.\n",
+        "        while ( sp >= 3 )\n",
+        "        {\n",
+        "            uint pe = path[sp - 1];\n",
+        "            uint ge = path[sp - 2];\n",
+        "            uint gd = ge >> DirShift;\n",
+        "            uint* g = LinksPtr( nodes, ge & EntryMask );\n",
+        "            uint pLink = g[gd];\n",
+        "            if ( (pLink & Red) == 0 )\n",
+        "            {\n",
+        "                return true; // the parent is black\n"
+      ]
+    },
+    {
+      "line": 137,
+      "remove": 8,
+      "insert": [
+        "\n",
+        "            uint uLink = g[gd ^ 1];\n",
+        "            if ( (uLink & Red) != 0 )\n",
+        "            {\n",
+        "                // Red uncle: parent and uncle turn black, the grandparent red; go on two levels up.\n",
+        "                g[gd] = pLink & LinkMask;\n",
+        "                g[gd ^ 1] = uLink & LinkMask;\n",
+        "\n",
+        "                sp -= 2;\n",
+        "                if ( sp == 1 )\n",
+        "                {\n",
+        "                    return true; // the grandparent is the root and stays black\n",
+        "                }\n",
+        "\n",
+        "                *Slot( nodes, path[sp - 1] ) |= Red;\n",
+        "                continue;\n"
+      ]
+    },
+    {
+      "line": 146,
+      "remove": 2,
+      "insert": []
+    },
+    {
+      "line": 149,
+      "remove": 6,
+      "insert": [
+        "            // Black uncle: one or two rotations, then done.\n",
+        "            uint p = pe & EntryMask;\n",
+        "            uint pd = pe >> DirShift;\n",
+        "            uint* pl = LinksPtr( nodes, p );\n",
+        "            uint top;\n",
+        "            if ( pd == gd )\n",
+        "            {\n",
+        "                // Outer child: single rotation at the grandparent.\n",
+        "                g[gd] = pl[gd ^ 1];\n",
+        "                pl[gd ^ 1] = (ge & EntryMask) | Red;\n",
+        "                top = p;\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                // Inner child c: double rotation, c ends up on top.\n",
+        "                uint c = pl[pd] & LinkMask;\n",
+        "                uint* cl = LinksPtr( nodes, c );\n",
+        "                pl[pd] = cl[gd];\n",
+        "                g[gd] = cl[pd];\n",
+        "                cl[gd] = p | Red;\n",
+        "                cl[pd] = (ge & EntryMask) | Red;\n",
+        "                top = c;\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 156,
+      "remove": 7,
+      "insert": [
+        "            *Slot( nodes, path[sp - 3] ) = top; // the new top of the subtree is black\n"
+      ]
+    },
+    {
+      "line": 164,
+      "remove": 2,
+      "insert": []
+    },
+    {
+      "line": 169,
+      "remove": 16,
+      "insert": [
+        "        return true;\n",
+        "    }\n",
+        "\n",
+        "    // Insert when no node is free. Updating an existing key needs no new node, so it is tried\n",
+        "    // first: it must succeed even when growing would fail. Runs inside Insert, which keeps the\n",
+        "    // object alive.\n",
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private bool InsertIntoFullPool( long key, long value )\n",
+        "    {\n",
+        "        byte* nodes = _nodes;\n",
+        "        uint x = RootOf( nodes );\n",
+        "        while ( x != 0 )\n",
+        "        {\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( key == k )\n",
+        "            {\n",
+        "                *ValueAt( _values, x ) = value;\n",
+        "\n",
+        "                return false;\n",
+        "            }\n",
+        "\n",
+        "            x = LinksPtr( nodes, x )[key > k ? 1 : 0] & LinkMask;\n",
+        "        }\n",
+        "\n",
+        "        Grow( );\n",
+        "\n",
+        "        return Insert( key, value ); // now there is room\n",
+        "    }\n",
+        "\n",
+        "    public bool Remove( long key )\n",
+        "    {\n",
+        "        bool removed = RemoveCore( key );\n",
+        "        GC.KeepAlive( this ); // see \"Lifetime\" above\n",
+        "\n",
+        "        return removed;\n",
+        "    }\n",
+        "\n",
+        "    private bool RemoveCore( long key )\n",
+        "    {\n",
+        "        // Find the node x with the key, recording the path down to it.\n",
+        "        byte* nodes = _nodes;\n",
+        "        uint* path = _path;\n",
+        "        path[0] = 0;\n",
+        "        nint sp = 1;\n",
+        "        uint x = RootOf( nodes );\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            if ( x == 0 )\n",
+        "            {\n",
+        "                return false;\n",
+        "            }\n",
+        "\n",
+        "            ulong links = LinksOf( nodes, x ) & BothLinksMask;\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( key == k )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n",
+        "            uint d = Unsafe.BitCast<bool, byte>( key > k );\n",
+        "            Debug.Assert( sp < MaxPath );\n",
+        "            path[sp++] = x | (d << DirShift);\n",
+        "            x = Child( links, d );\n",
+        "        }\n",
+        "\n",
+        "        // Unlink x.\n",
+        "        uint* xSlot = Slot( nodes, path[sp - 1] ); // the link that points to x\n",
+        "        uint* xl = LinksPtr( nodes, x );\n",
+        "        uint xLeft = xl[0];\n",
+        "        uint xRight = xl[1];\n",
+        "        bool fixup = false;\n",
+        "        if ( (xLeft & LinkMask) == 0 || (xRight & LinkMask) == 0 )\n",
+        "        {\n",
+        "            // At most one child, which then is red (or x is a leaf).\n",
+        "            uint child = (xLeft & LinkMask) != 0 ? xLeft : xRight;\n",
+        "            if ( (*xSlot & Red) != 0 )\n",
+        "            {\n",
+        "                *xSlot = child;             // x was red, hence a leaf: child is 0\n",
+        "            }\n",
+        "            else if ( (child & Red) != 0 )\n",
+        "            {\n",
+        "                *xSlot = child & LinkMask;  // the red child takes x's place and turns black\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                *xSlot = child;             // a black leaf goes away: one black is missing\n",
+        "                fixup = true;\n",
+        "            }\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            // Two children: the successor s (leftmost node of the right subtree) takes x's place\n",
+        "            // and color. Nodes are relinked rather than having keys and values copied.\n",
+        "            //\n",
+        "            // s has no left child, so the black height below its left side is 0; its right link is\n",
+        "            // therefore either null or a red leaf. Taking s out of its old place removes one black\n",
+        "            // from that path exactly when s was black. A red right child then turns black and makes\n",
+        "            // up for it; if the right link is null, the fixup starts at s's old parent, path[sp - 1].\n",
+        "            Debug.Assert( sp < MaxPath );\n",
+        "            nint xPos = sp++;\n",
+        "            uint s = xRight & LinkMask;\n",
+        "            uint sl = LinksPtr( nodes, s )[0] & LinkMask;\n",
+        "            while ( sl != 0 )\n",
+        "            {\n",
+        "                Debug.Assert( sp < MaxPath );\n",
+        "                path[sp++] = s; // went left\n",
+        "                s = sl;\n",
+        "                sl = LinksPtr( nodes, s )[0] & LinkMask;\n",
+        "            }\n",
+        "\n",
+        "            uint* sLinks = LinksPtr( nodes, s );\n",
+        "            uint sRight = sLinks[1];\n",
+        "            *xSlot = s | (*xSlot & Red);\n",
+        "            path[xPos] = s | WentRight; // s now stands where x was; the path continues to its right\n",
+        "            sLinks[0] = xLeft;\n",
+        "\n",
+        "            if ( sp == xPos + 1 )\n",
+        "            {\n",
+        "                // s was x's right child and keeps its right link; its old parent is s itself in x's\n",
+        "                // place, and the missing black (if any) is in its right subtree.\n",
+        "                if ( (xRight & Red) == 0 )\n",
+        "                {\n",
+        "                    if ( (sRight & Red) != 0 )\n",
+        "                    {\n",
+        "                        sLinks[1] = sRight & LinkMask;\n"
+      ]
+    },
+    {
+      "line": 186,
+      "remove": 4,
+      "insert": [
+        "                    else\n",
+        "                    {\n",
+        "                        fixup = true;\n"
+      ]
+    },
+    {
+      "line": 191,
+      "remove": 20,
+      "insert": [
+        "                }\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                // s was the left child of path[sp - 1]; its right link takes its old place, and the\n",
+        "                // missing black (if any) is in the left subtree of path[sp - 1].\n",
+        "                uint* sParent = LinksPtr( nodes, path[sp - 1] & EntryMask );\n",
+        "                uint sOld = sParent[0];\n",
+        "                sLinks[1] = xRight;\n"
+      ]
+    },
+    {
+      "line": 212,
+      "remove": 11,
+      "insert": [
+        "                if ( (sOld & Red) != 0 )\n",
+        "                {\n",
+        "                    sParent[0] = sRight;\n"
+      ]
+    },
+    {
+      "line": 224,
+      "remove": 51,
+      "insert": [
+        "                else if ( (sRight & Red) != 0 )\n",
+        "                {\n",
+        "                    sParent[0] = sRight & LinkMask;\n",
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    sParent[0] = sRight;\n",
+        "                    fixup = true;\n"
+      ]
+    },
+    {
+      "line": 278,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 280,
+      "remove": 5,
+      "insert": [
+        "        if ( --_count == 0 )\n",
+        "        {\n",
+        "            // Empty tree: start the node pool over, so refills get fresh, contiguous nodes.\n",
+        "            _bump = NodeWords;\n",
+        "            _free = 0;\n"
+      ]
+    },
+    {
+      "line": 286,
+      "remove": 55,
+      "insert": []
+    },
+    {
+      "line": 344,
+      "remove": 6,
+      "insert": [
+        "        // Put x on the free list.\n",
+        "        xl[0] = _free;\n",
+        "        _free = x;\n"
+      ]
+    },
+    {
+      "line": 351,
+      "remove": 1,
+      "insert": [
+        "        if ( !fixup )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 355,
+      "remove": 2,
+      "insert": [
+        "        // Bottom-up fixup: the subtree in direction d below p is one black short.\n",
+        "        while ( sp > 1 )\n",
+        "        {\n",
+        "            uint pe = path[sp - 1];\n",
+        "            uint p = pe & EntryMask;\n",
+        "            uint d = pe >> DirShift;\n",
+        "            uint* pSlot = Slot( nodes, path[sp - 2] );\n",
+        "            uint* pl = LinksPtr( nodes, p );\n",
+        "            uint wLink = pl[d ^ 1];\n",
+        "            if ( (wLink & Red) != 0 )\n",
+        "            {\n",
+        "                // Red sibling w: rotate it above p; p turns red and gets a black sibling (w's inner\n",
+        "                // child). The path now misses w between path[sp - 2] and p; only pSlot is updated.\n",
+        "                // That is enough because p is red from here on, so every branch below returns: with\n",
+        "                // two black nephews the red p absorbs the missing black, otherwise a rotation ends it.\n",
+        "                uint* wl0 = LinksPtr( nodes, wLink & LinkMask );\n",
+        "                uint inner = wl0[d];\n",
+        "                pl[d ^ 1] = inner;\n",
+        "                wl0[d] = p | Red;\n",
+        "                *pSlot = wLink & LinkMask;\n",
+        "                pSlot = wl0 + d;\n",
+        "                wLink = inner;\n",
+        "            }\n",
+        "\n",
+        "            // The sibling w is black (and exists).\n",
+        "            uint* wl = LinksPtr( nodes, wLink );\n",
+        "            uint near = wl[d];\n",
+        "            uint far = wl[d ^ 1];\n",
+        "            if ( ((near | far) & Red) == 0 )\n",
+        "            {\n",
+        "                // Both nephews black: w turns red; a red p absorbs the missing black.\n",
+        "                pl[d ^ 1] = wLink | Red;\n",
+        "\n",
+        "                if ( (*pSlot & Red) != 0 )\n",
+        "                {\n",
+        "                    *pSlot &= LinkMask;\n",
+        "\n",
+        "                    return true;\n",
+        "                }\n",
+        "\n",
+        "                sp--;\n",
+        "                continue;\n",
+        "            }\n",
+        "\n",
+        "            uint pColor = *pSlot & Red;\n",
+        "            if ( (far & Red) == 0 )\n",
+        "            {\n",
+        "                // Near nephew red, far nephew black: double rotation, the near nephew goes on top.\n",
+        "                uint c = near & LinkMask;\n",
+        "                uint* cl = LinksPtr( nodes, c );\n",
+        "                pl[d ^ 1] = cl[d];\n",
+        "                wl[d] = cl[d ^ 1];\n",
+        "                cl[d] = p;\n",
+        "                cl[d ^ 1] = wLink;\n",
+        "                *pSlot = c | pColor;\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                // Far nephew red: single rotation, w goes on top.\n",
+        "                pl[d ^ 1] = near;\n",
+        "                wl[d] = p;\n",
+        "                wl[d ^ 1] = far & LinkMask;\n",
+        "                *pSlot = wLink | pColor;\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 360,
+      "remove": 174,
+      "insert": [
+        "        return true;\n"
+      ]
+    },
+    {
+      "line": 536,
+      "remove": 3,
+      "insert": [
+        "    public int Range( long lo, long hi, long[] outKeys, long[] outVals, int limit )\n",
+        "    {\n",
+        "        int count = RangeCore( lo, hi, outKeys, outVals, limit );\n",
+        "        GC.KeepAlive( this ); // see \"Lifetime\" above\n",
+        "\n",
+        "        return count;\n",
+        "    }\n",
+        "\n",
+        "    private int RangeCore( long lo, long hi, long[] outKeys, long[] outVals, int limit )\n",
+        "    {\n",
+        "        byte* nodes = _nodes;\n",
+        "        uint x = RootOf( nodes );\n",
+        "        if ( x == 0 || limit <= 0 || lo > hi )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 541,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( ( uint ) limit > ( uint ) outKeys.Length || ( uint ) limit > ( uint ) outVals.Length )\n",
+        "        {\n",
+        "            throw new ArgumentOutOfRangeException( nameof( limit ) );\n"
+      ]
+    },
+    {
+      "line": 545,
+      "remove": 11,
+      "insert": [
+        "        // Descend towards lo, stacking the nodes in [lo, hi] whose left part is still to be visited.\n",
+        "        uint* stack = stackalloc uint[MaxPath];\n",
+        "        nint sp = 0;\n",
+        "        ulong span = unchecked(( ulong ) (hi - lo));\n",
+        "        while ( x != 0 )\n",
+        "        {\n",
+        "            ulong links = LinksOf( nodes, x ) & BothLinksMask;\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( unchecked(( ulong ) (k - lo)) <= span )\n",
+        "            {\n",
+        "                Debug.Assert( sp < MaxPath );\n",
+        "                stack[sp++] = x;\n",
+        "                if ( k == lo )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 559,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            x = Child( links, Unsafe.BitCast<bool, byte>( k < lo ) );\n"
+      ]
+    },
+    {
+      "line": 562,
+      "remove": 1,
+      "insert": [
+        "        if ( sp == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 566,
+      "remove": 0,
+      "insert": [
+        "        // Walk the nodes in key order from the top of the stack, copying keys and values out.\n",
+        "        byte* values = _values;\n",
+        "        ref long keysRef = ref MemoryMarshal.GetArrayDataReference( outKeys );\n",
+        "        ref long valsRef = ref MemoryMarshal.GetArrayDataReference( outVals );\n"
+      ]
+    },
+    {
+      "line": 567,
+      "remove": 12,
+      "insert": [
+        "        x = stack[--sp];\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            long k = KeyOf( nodes, x );\n",
+        "            if ( k > hi )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 582,
+      "remove": 6,
+      "insert": [
+        "            Unsafe.Add( ref keysRef, count ) = k;\n",
+        "            Unsafe.Add( ref valsRef, count ) = *ValueAt( values, x );\n",
+        "\n",
+        "            if ( ++count == limit )\n",
+        "            {\n",
+        "                break;\n",
+        "            }\n",
+        "\n",
+        "            uint r = LinksPtr( nodes, x )[1] & LinkMask;\n",
+        "            if ( r != 0 )\n",
+        "            {\n",
+        "                // Next is the leftmost node of the right subtree.\n",
+        "                x = r;\n",
+        "                while ( true )\n",
+        "                {\n",
+        "                    ulong links = LinksOf( nodes, x );\n",
+        "                    uint l = Child( links, 0 ) & LinkMask;\n",
+        "                    if ( l == 0 )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 590,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                    if ( Sse.IsSupported )\n",
+        "                    {\n",
+        "                        // x comes after its left subtree: start fetching its value and right child\n",
+        "                        // now, so those misses overlap with the walk down the left side.\n",
+        "                        Sse.Prefetch0( values + ( nuint ) x * 4 );\n",
+        "                        Sse.Prefetch0( nodes + ( nuint ) (Child( links, 1 ) & LinkMask) * 8 );\n",
+        "                    }\n",
+        "\n",
+        "                    Debug.Assert( sp < MaxPath );\n",
+        "                    stack[sp++] = x;\n",
+        "                    x = l;\n"
+      ]
+    },
+    {
+      "line": 593,
+      "remove": 2,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                if ( sp == 0 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 597,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                x = stack[--sp];\n"
+      ]
+    },
+    {
+      "line": 604,
+      "remove": 2,
+      "insert": [
+        "    public int Height( )\n",
+        "    {\n",
+        "        byte* nodes = _nodes;\n",
+        "        int height = HeightOf( nodes, RootOf( nodes ) );\n",
+        "        GC.KeepAlive( this ); // see \"Lifetime\" above\n",
+        "\n",
+        "        return height;\n"
+      ]
+    },
+    {
+      "line": 608,
+      "remove": 2,
+      "insert": [
+        "    private static int HeightOf( byte* nodes, uint x )\n",
+        "    {\n",
+        "        if ( x == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 612,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        uint* links = LinksPtr( nodes, x );\n",
+        "        int lh = HeightOf( nodes, links[0] & LinkMask );\n",
+        "        int rh = HeightOf( nodes, links[1] & LinkMask );\n",
+        "\n"
+      ]
+    }
+  ]
+}

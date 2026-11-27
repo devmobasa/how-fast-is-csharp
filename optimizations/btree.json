@@ -1,0 +1,2630 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/btree/solutions/gemini-4-neon_high/csharp/BTree.cs",
+  "source_sha256": "3eb87369a1ff3efeb69921240ead90287d1089cabaa3531f6da1f2483d873eb5",
+  "result_sha256": "53d6caca4c5462849b4d6a8a44bf73cd6920bed08fcc17612d137da9651970d4",
+  "hunks": [
+    {
+      "line": 5,
+      "remove": 0,
+      "insert": [
+        "using System.Runtime.Intrinsics;\n"
+      ]
+    },
+    {
+      "line": 6,
+      "remove": 1,
+      "insert": [
+        "public sealed unsafe class BTree\n",
+        "{\n",
+        "    // Minimum degree. A full node of MaxKeys keys plus one new key splits into\n",
+        "    // SplitLeft keys, one key that moves up, and SplitRight keys.\n"
+      ]
+    },
+    {
+      "line": 13,
+      "remove": 1,
+      "insert": [
+        "    private const int MaxHeight = 16;        // length of the stack buffers that hold a root-to-leaf path\n"
+      ]
+    },
+    {
+      "line": 15,
+      "remove": 10,
+      "insert": [
+        "    // Node pools start small and double when full. They are aligned so that the\n",
+        "    // aligned vector loads in LowerBound512 are valid for every node.\n",
+        "    private const int InitialLeafCapacity = 16;\n",
+        "    private const int InitialInternalCapacity = 8;\n",
+        "    private const int NodeAlignment = 128;\n",
+        "\n",
+        "    // The key array starts at the aligned node base and the count occupies its final lane.\n",
+        "    [StructLayout( LayoutKind.Explicit, Size = 512 )]\n",
+        "    private struct LeafNode\n",
+        "    {\n",
+        "        [FieldOffset( 248 )] public int Count;\n",
+        "        [FieldOffset( 0 )] public fixed long Keys[MaxKeys];\n",
+        "        [FieldOffset( 256 )] public fixed long Values[MaxKeys];\n"
+      ]
+    },
+    {
+      "line": 27,
+      "remove": 13,
+      "insert": [
+        "    // Internal nodes use the same key layout, followed by children and values.\n",
+        "    [StructLayout( LayoutKind.Explicit, Size = 640 )]\n",
+        "    private struct InternalNode\n",
+        "    {\n",
+        "        [FieldOffset( 248 )] public int Count;\n",
+        "        [FieldOffset( 0 )] public fixed long Keys[MaxKeys];\n",
+        "        [FieldOffset( 256 )] public fixed int Children[MaxChildren];\n",
+        "        [FieldOffset( 384 )] public fixed long Values[MaxKeys];\n"
+      ]
+    },
+    {
+      "line": 42,
+      "remove": 1,
+      "insert": [
+        "    private struct RangeFrame\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 60,
+      "remove": 1,
+      "insert": [
+        "    public BTree( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 74,
+      "remove": 3,
+      "insert": [
+        "    ~BTree( )\n",
+        "    {\n",
+        "        if ( _leaves != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _leaves );\n"
+      ]
+    },
+    {
+      "line": 79,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( _internals != null )\n",
+        "        {\n",
+        "            NativeMemory.AlignedFree( _internals );\n"
+      ]
+    },
+    {
+      "line": 87,
+      "remove": 1,
+      "insert": [
+        "    public int Height( ) => _height;\n"
+      ]
+    },
+    {
+      "line": 90,
+      "remove": 0,
+      "insert": [
+        "    // Freed nodes form a free list: the first int of a free node holds the id of the next free node, and -1 ends the list.\n"
+      ]
+    },
+    {
+      "line": 91,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int AllocLeaf( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 94,
+      "remove": 2,
+      "insert": [
+        "        if ( free >= 0 )\n",
+        "        {\n",
+        "            _leafFree = *( int* ) (_leaves + ( nuint ) ( uint ) free);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 98,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 99,
+      "remove": 2,
+      "insert": [
+        "        if ( id == _leafCap )\n",
+        "        {\n",
+        "            GrowLeaves( );\n"
+      ]
+    },
+    {
+      "line": 102,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 103,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 106,
+      "remove": 9,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowLeaves( )\n",
+        "    {\n",
+        "        int newCap = _leafCap == 0 ? InitialLeafCapacity : _leafCap * 2;\n",
+        "        nuint newBytes = ( nuint ) ( uint ) newCap * ( nuint ) sizeof( LeafNode );\n",
+        "        LeafNode* newBuf = ( LeafNode* ) NativeMemory.AlignedAlloc( newBytes, NodeAlignment );\n",
+        "\n",
+        "        if ( _leaves != null )\n",
+        "        {\n",
+        "            nuint usedBytes = ( nuint ) ( uint ) _leafCount * ( nuint ) sizeof( LeafNode );\n",
+        "            Buffer.MemoryCopy( _leaves, newBuf, newBytes, usedBytes );\n",
+        "            NativeMemory.AlignedFree( _leaves );\n"
+      ]
+    },
+    {
+      "line": 116,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 120,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeLeaf( int id )\n",
+        "    {\n",
+        "        *( int* ) (_leaves + ( nuint ) ( uint ) id) = _leafFree;\n"
+      ]
+    },
+    {
+      "line": 126,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private int AllocInternal( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 129,
+      "remove": 2,
+      "insert": [
+        "        if ( free >= 0 )\n",
+        "        {\n",
+        "            _internalFree = *( int* ) (_internals + ( nuint ) ( uint ) free);\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 133,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 134,
+      "remove": 2,
+      "insert": [
+        "        if ( id == _internalCap )\n",
+        "        {\n",
+        "            GrowInternals( );\n"
+      ]
+    },
+    {
+      "line": 137,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 138,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 141,
+      "remove": 9,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowInternals( )\n",
+        "    {\n",
+        "        int newCap = _internalCap == 0 ? InitialInternalCapacity : _internalCap * 2;\n",
+        "        nuint newBytes = ( nuint ) ( uint ) newCap * ( nuint ) sizeof( InternalNode );\n",
+        "        InternalNode* newBuf = ( InternalNode* ) NativeMemory.AlignedAlloc( newBytes, NodeAlignment );\n",
+        "\n",
+        "        if ( _internals != null )\n",
+        "        {\n",
+        "            nuint usedBytes = ( nuint ) ( uint ) _internalCount * ( nuint ) sizeof( InternalNode );\n",
+        "            Buffer.MemoryCopy( _internals, newBuf, newBytes, usedBytes );\n",
+        "            NativeMemory.AlignedFree( _internals );\n"
+      ]
+    },
+    {
+      "line": 151,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 155,
+      "remove": 3,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private void FreeInternal( int id )\n",
+        "    {\n",
+        "        *( int* ) (_internals + ( nuint ) ( uint ) id) = _internalFree;\n"
+      ]
+    },
+    {
+      "line": 163,
+      "remove": 0,
+      "insert": [
+        "    // Vector512 lower bound: pick the aligned group of 8 keys that holds the answer, then compare the whole group at once.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int LowerBound512( long* keys, int count, long key )\n",
+        "    {\n",
+        "        int start = count > 16 && keys[15] < key ? 16 : 0;\n",
+        "        if ( count > start + 8 && keys[start + 7] < key )\n",
+        "        {\n",
+        "            start += 8;\n",
+        "        }\n",
+        "\n",
+        "        // The extra bit at position size makes the result start + size when no live key in the group is >= key.\n",
+        "        int size = Math.Min( 8, count - start );\n",
+        "        var group = Vector512.LoadAligned( keys + start );\n",
+        "        uint hits = ( uint ) Vector512.GreaterThanOrEqual( group, Vector512.Create( key ) ).ExtractMostSignificantBits( );\n",
+        "        uint end = 1u << size;\n",
+        "\n",
+        "        return start + BitOperations.TrailingZeroCount( (hits & (end - 1)) | end );\n",
+        "    }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 165,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int LowerBoundNonRoot( long* keys, int count, long key )\n",
+        "    {\n",
+        "        if ( Vector512.IsHardwareAccelerated )\n",
+        "        {\n",
+        "            return LowerBound512( keys, count, key );\n",
+        "        }\n",
+        "\n",
+        "        // The first compare picks a window of 15 keys; four halving steps (8, 4, 2, 1) then find the slot inside it.\n"
+      ]
+    },
+    {
+      "line": 170,
+      "remove": 4,
+      "insert": [
+        "        int c1 = lo + 8;\n",
+        "        lo = keys[lo + 7] < key ? c1 : lo;\n",
+        "        int c2 = lo + 4;\n",
+        "        lo = keys[lo + 3] < key ? c2 : lo;\n",
+        "        int c3 = lo + 2;\n",
+        "        lo = keys[lo + 1] < key ? c3 : lo;\n",
+        "        int c4 = lo + 1;\n",
+        "        lo = keys[lo] < key ? c4 : lo;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 177,
+      "remove": 0,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int LowerBoundLookup( long* keys, int count, long key )\n",
+        "    {\n",
+        "        if ( Vector512.IsHardwareAccelerated )\n",
+        "        {\n",
+        "            return LowerBound512( keys, count, key );\n",
+        "        }\n",
+        "\n",
+        "        if ( count < 15 || !Vector.IsHardwareAccelerated || Vector<long>.Count != 4 )\n",
+        "        {\n",
+        "            return LowerBoundAny( keys, count, key );\n",
+        "        }\n",
+        "\n",
+        "        // The same first two steps as LowerBoundNonRoot leave a window of seven keys, which two vector compares finish.\n",
+        "        int r = count - 15;\n",
+        "        int p = r > 0 ? r - 1 : 0;\n",
+        "        int lo = keys[p] < key ? r : 0;\n",
+        "        int c1 = lo + 8;\n",
+        "        lo = keys[lo + 7] < key ? c1 : lo;\n",
+        "\n",
+        "        var target = new Vector<long>( key );\n",
+        "        var first = Unsafe.ReadUnaligned<Vector<long>>( keys + lo );\n",
+        "        var last = Unsafe.ReadUnaligned<Vector<long>>( keys + lo + 3 );\n",
+        "        // The two vectors cover seven live keys and share the middle key.\n",
+        "        long below = -Vector.Sum( Vector.LessThan( first, target ) + Vector.LessThan( last, target ) );\n",
+        "\n",
+        "        return lo + ( int ) below - (keys[lo + 3] < key ? 1 : 0);\n",
+        "    }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 178,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static int LowerBoundAny( long* keys, int count, long key )\n",
+        "    {\n",
+        "        if ( count >= 15 )\n",
+        "        {\n",
+        "            return LowerBoundNonRoot( keys, count, key );\n"
+      ]
+    },
+    {
+      "line": 183,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "        // Branchless binary search for a small root.\n"
+      ]
+    },
+    {
+      "line": 185,
+      "remove": 1,
+      "insert": [
+        "        while ( len > 1 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 191,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 192,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 195,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void CopyLongs( long* dst, long* src, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 198,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 201,
+      "remove": 3,
+      "insert": [
+        "            while ( i <= count - v2 )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( dst + i, Unsafe.ReadUnaligned<Vector<long>>( src + i ) );\n",
+        "                Unsafe.WriteUnaligned( dst + i + vCount, Unsafe.ReadUnaligned<Vector<long>>( src + i + vCount ) );\n"
+      ]
+    },
+    {
+      "line": 206,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            while ( i <= count - vCount )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( dst + i, Unsafe.ReadUnaligned<Vector<long>>( src + i ) );\n"
+      ]
+    },
+    {
+      "line": 211,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        for ( ; i < count; i++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 216,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void CopyInts( int* dst, int* src, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 219,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 222,
+      "remove": 3,
+      "insert": [
+        "            while ( i <= count - v2 )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( dst + i, Unsafe.ReadUnaligned<Vector<int>>( src + i ) );\n",
+        "                Unsafe.WriteUnaligned( dst + i + vCount, Unsafe.ReadUnaligned<Vector<int>>( src + i + vCount ) );\n"
+      ]
+    },
+    {
+      "line": 227,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            while ( i <= count - vCount )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( dst + i, Unsafe.ReadUnaligned<Vector<int>>( src + i ) );\n"
+      ]
+    },
+    {
+      "line": 232,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        for ( ; i < count; i++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 237,
+      "remove": 2,
+      "insert": [
+        "    // Moves arr[idx .. count - 1] up one slot, working from the top down.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ShiftRight1( long* arr, int idx, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 240,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 242,
+      "remove": 1,
+      "insert": [
+        "            while ( i >= idx + vCount )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 244,
+      "remove": 1,
+      "insert": [
+        "                Unsafe.WriteUnaligned( arr + i + 1, Unsafe.ReadUnaligned<Vector<long>>( arr + i ) );\n"
+      ]
+    },
+    {
+      "line": 247,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        while ( i > idx )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 253,
+      "remove": 2,
+      "insert": [
+        "    // Moves arr[idx .. count - 1] up one slot, working from the top down.\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ShiftRight1( int* arr, int idx, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 256,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 258,
+      "remove": 1,
+      "insert": [
+        "            while ( i >= idx + vCount )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 260,
+      "remove": 1,
+      "insert": [
+        "                Unsafe.WriteUnaligned( arr + i + 1, Unsafe.ReadUnaligned<Vector<int>>( arr + i ) );\n"
+      ]
+    },
+    {
+      "line": 263,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        while ( i > idx )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 269,
+      "remove": 2,
+      "insert": [
+        "    // Moves arr[idx + 1 .. count - 1] down one slot, overwriting arr[idx].\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ShiftLeft1( long* arr, int idx, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 273,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 275,
+      "remove": 2,
+      "insert": [
+        "            while ( i <= last - vCount )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( arr + i, Unsafe.ReadUnaligned<Vector<long>>( arr + i + 1 ) );\n"
+      ]
+    },
+    {
+      "line": 280,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        for ( ; i < last; i++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 285,
+      "remove": 2,
+      "insert": [
+        "    // Moves arr[idx + 1 .. count - 1] down one slot, overwriting arr[idx].\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    private static void ShiftLeft1( int* arr, int idx, int count )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 289,
+      "remove": 1,
+      "insert": [
+        "        if ( Vector.IsHardwareAccelerated )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 291,
+      "remove": 2,
+      "insert": [
+        "            while ( i <= last - vCount )\n",
+        "            {\n",
+        "                Unsafe.WriteUnaligned( arr + i, Unsafe.ReadUnaligned<Vector<int>>( arr + i + 1 ) );\n"
+      ]
+    },
+    {
+      "line": 296,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        for ( ; i < last; i++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 303,
+      "remove": 1,
+      "insert": [
+        "    public bool TryGet( long key, out long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 305,
+      "remove": 1,
+      "insert": [
+        "        if ( h == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 307,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 309,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 310,
+      "remove": 2,
+      "insert": [
+        "        if ( h == 1 )\n",
+        "        {\n",
+        "            LeafNode* rootLeaf = _leaves + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 314,
+      "remove": 2,
+      "insert": [
+        "            int idx = LowerBoundLookup( k, c, key );\n",
+        "            if ( idx < c && k[idx] == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 317,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 319,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 320,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 324,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 326,
+      "remove": 1,
+      "insert": [
+        "            InternalNode* rootNode = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 329,
+      "remove": 2,
+      "insert": [
+        "            int idx = LowerBoundLookup( k, c, key );\n",
+        "            if ( idx < c && k[idx] == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 332,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 334,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 338,
+      "remove": 2,
+      "insert": [
+        "        for ( int level = h - 1; level > 1; level-- )\n",
+        "        {\n",
+        "            InternalNode* node = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 342,
+      "remove": 2,
+      "insert": [
+        "            int idx = LowerBoundLookup( k, c, key );\n",
+        "            if ( idx < c && k[idx] == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 345,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 347,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 352,
+      "remove": 1,
+      "insert": [
+        "            LeafNode* leaf = _leaves + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 355,
+      "remove": 2,
+      "insert": [
+        "            int idx = LowerBoundLookup( k, c, key );\n",
+        "            if ( idx < c && k[idx] == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 358,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 363,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 368,
+      "remove": 1,
+      "insert": [
+        "    public bool Insert( long key, long value )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 370,
+      "remove": 3,
+      "insert": [
+        "        if ( h == 0 )\n",
+        "        {\n",
+        "            // Empty tree: the first key becomes a root leaf.\n",
+        "            int rootId = AllocLeaf( );\n",
+        "            LeafNode* rootLeaf = _leaves + ( nuint ) ( uint ) rootId;\n"
+      ]
+    },
+    {
+      "line": 376,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 379,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 382,
+      "remove": 0,
+      "insert": [
+        "        // Descend to the leaf, recording the path so a split can travel back up.\n"
+      ]
+    },
+    {
+      "line": 386,
+      "remove": 0,
+      "insert": [
+        "        if ( h > 1 )\n",
+        "        {\n",
+        "            InternalNode* internals = _internals;\n"
+      ]
+    },
+    {
+      "line": 387,
+      "remove": 2,
+      "insert": []
+    },
+    {
+      "line": 391,
+      "remove": 1,
+      "insert": [
+        "                InternalNode* node = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 394,
+      "remove": 2,
+      "insert": [
+        "                int idx = key > k[c - 1] ? c : LowerBoundAny( k, c, key );\n",
+        "                if ( idx < c && k[idx] == key )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 397,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 399,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 404,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 405,
+      "remove": 2,
+      "insert": [
+        "            for ( int level = h - 1; level > 1; level-- )\n",
+        "            {\n",
+        "                InternalNode* node = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 409,
+      "remove": 2,
+      "insert": [
+        "                int idx = key > k[c - 1] ? c : LowerBoundNonRoot( k, c, key );\n",
+        "                if ( idx < c && k[idx] == key )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 412,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 414,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 421,
+      "remove": 2,
+      "insert": [
+        "        // Leaf node. A key above the last key is appended without a search.\n",
+        "        LeafNode* leaf = _leaves + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 425,
+      "remove": 3,
+      "insert": [
+        "        int leafIdx = leafCount;\n",
+        "        if ( key <= leafKeys[leafCount - 1] )\n",
+        "        {\n",
+        "            leafIdx = h == 1\n",
+        "                ? LowerBoundAny( leafKeys, leafCount, key )\n",
+        "                : LowerBoundNonRoot( leafKeys, leafCount, key );\n",
+        "        }\n"
+      ]
+    },
+    {
+      "line": 429,
+      "remove": 1,
+      "insert": [
+        "        if ( leafIdx < leafCount && leafKeys[leafIdx] == key )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 431,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 437,
+      "remove": 3,
+      "insert": [
+        "        if ( leafCount < MaxKeys )\n",
+        "        {\n",
+        "            if ( leafIdx != leafCount )\n",
+        "            {\n",
+        "                ShiftRight1( leafKeys, leafIdx, leafCount );\n",
+        "                ShiftRight1( leaf->Values, leafIdx, leafCount );\n",
+        "            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 443,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 447,
+      "remove": 1,
+      "insert": [
+        "        InsertSplit( nodeId, leafIdx, key, value, pathNodes, pathIdx, depth );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 451,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void InsertSplit( int leafId, int leafIdx, long key, long value, int* pathNodes, int* pathIdx, int depth )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 454,
+      "remove": 3,
+      "insert": [
+        "        int rightId = AllocLeaf( );\n",
+        "        LeafNode* left = _leaves + ( nuint ) ( uint ) leafId;\n",
+        "        LeafNode* right = _leaves + ( nuint ) ( uint ) rightId;\n"
+      ]
+    },
+    {
+      "line": 458,
+      "remove": 8,
+      "insert": [
+        "        // Split the full leaf: SplitLeft keys stay, SplitRight keys move to the new right leaf, and the middle key moves up.\n",
+        "        long promotedKey, promotedVal;\n",
+        "        if ( leafIdx < SplitLeft )\n",
+        "        {\n",
+        "            // The new key goes into the left half, so the last key of the left half moves up.\n",
+        "            promotedKey = left->Keys[SplitLeft - 1];\n",
+        "            promotedVal = left->Values[SplitLeft - 1];\n",
+        "\n",
+        "            CopyLongs( right->Keys, left->Keys + SplitLeft, SplitRight );\n",
+        "            CopyLongs( right->Values, left->Values + SplitLeft, SplitRight );\n",
+        "\n",
+        "            ShiftRight1( left->Keys, leafIdx, SplitLeft - 1 );\n",
+        "            ShiftRight1( left->Values, leafIdx, SplitLeft - 1 );\n"
+      ]
+    },
+    {
+      "line": 468,
+      "remove": 8,
+      "insert": [
+        "        }\n",
+        "        else if ( leafIdx == SplitLeft )\n",
+        "        {\n",
+        "            // The new key is the middle key and moves up itself.\n",
+        "            promotedKey = key;\n",
+        "            promotedVal = value;\n",
+        "\n",
+        "            CopyLongs( right->Keys, left->Keys + SplitLeft, SplitRight );\n",
+        "            CopyLongs( right->Values, left->Values + SplitLeft, SplitRight );\n",
+        "        }\n",
+        "        else\n",
+        "        {\n",
+        "            // The new key goes into the right half.\n",
+        "            promotedKey = left->Keys[SplitLeft];\n",
+        "            promotedVal = left->Values[SplitLeft];\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 477,
+      "remove": 3,
+      "insert": [
+        "            if ( before > 0 )\n",
+        "            {\n",
+        "                CopyLongs( right->Keys, left->Keys + SplitLeft + 1, before );\n",
+        "                CopyLongs( right->Values, left->Values + SplitLeft + 1, before );\n"
+      ]
+    },
+    {
+      "line": 481,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 483,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 484,
+      "remove": 3,
+      "insert": [
+        "            if ( after > 0 )\n",
+        "            {\n",
+        "                CopyLongs( right->Keys + before + 1, left->Keys + leafIdx, after );\n",
+        "                CopyLongs( right->Values + before + 1, left->Values + leafIdx, after );\n"
+      ]
+    },
+    {
+      "line": 489,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 492,
+      "remove": 1,
+      "insert": [
+        "        // Propagate splits up through internal ancestors\n",
+        "        int rightChild = rightId;\n"
+      ]
+    },
+    {
+      "line": 494,
+      "remove": 3,
+      "insert": [
+        "        while ( depth > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 500,
+      "remove": 1,
+      "insert": [
+        "            InternalNode* parent = _internals + ( nuint ) ( uint ) parentId;\n"
+      ]
+    },
+    {
+      "line": 503,
+      "remove": 7,
+      "insert": [
+        "            if ( count < MaxKeys )\n",
+        "            {\n",
+        "                // The parent has room: insert the promoted key and the new right child, and stop.\n",
+        "                ShiftRight1( parent->Keys, idx, count );\n",
+        "                ShiftRight1( parent->Values, idx, count );\n",
+        "                ShiftRight1( parent->Children, idx + 1, count + 1 );\n",
+        "                parent->Keys[idx] = promotedKey;\n",
+        "                parent->Values[idx] = promotedVal;\n",
+        "                parent->Children[idx + 1] = rightChild;\n"
+      ]
+    },
+    {
+      "line": 511,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 514,
+      "remove": 4,
+      "insert": [
+        "            // Parent is full: split internal node (AllocInternal may reallocate _internals, so fetch the parent again)\n",
+        "            int rightIntId = AllocInternal( );\n",
+        "            parent = _internals + ( nuint ) ( uint ) parentId;\n",
+        "            InternalNode* rightInt = _internals + ( nuint ) ( uint ) rightIntId;\n"
+      ]
+    },
+    {
+      "line": 520,
+      "remove": 1,
+      "insert": [
+        "            if ( idx < SplitLeft )\n",
+        "            {\n",
+        "                // The promoted key goes into the left half, so the last key of the left half moves up next.\n"
+      ]
+    },
+    {
+      "line": 523,
+      "remove": 17,
+      "insert": [
+        "\n",
+        "                CopyLongs( rightInt->Keys, parent->Keys + SplitLeft, SplitRight );\n",
+        "                CopyLongs( rightInt->Values, parent->Values + SplitLeft, SplitRight );\n",
+        "                CopyInts( rightInt->Children, parent->Children + SplitLeft, SplitRight + 1 );\n",
+        "\n",
+        "                ShiftRight1( parent->Keys, idx, SplitLeft - 1 );\n",
+        "                ShiftRight1( parent->Values, idx, SplitLeft - 1 );\n",
+        "                ShiftRight1( parent->Children, idx + 1, SplitLeft );\n",
+        "                parent->Keys[idx] = promotedKey;\n",
+        "                parent->Values[idx] = promotedVal;\n",
+        "                parent->Children[idx + 1] = rightChild;\n",
+        "            }\n",
+        "            else if ( idx == SplitLeft )\n",
+        "            {\n",
+        "                // The promoted key is the middle key and moves up again; the new child starts the right node.\n",
+        "                nextKey = promotedKey;\n",
+        "                nextVal = promotedVal;\n",
+        "\n",
+        "                CopyLongs( rightInt->Keys, parent->Keys + SplitLeft, SplitRight );\n",
+        "                CopyLongs( rightInt->Values, parent->Values + SplitLeft, SplitRight );\n",
+        "                rightInt->Children[0] = rightChild;\n",
+        "                CopyInts( rightInt->Children + 1, parent->Children + SplitLeft + 1, SplitRight );\n",
+        "            }\n",
+        "            else\n",
+        "            {\n",
+        "                // The promoted key goes into the right half.\n"
+      ]
+    },
+    {
+      "line": 542,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 543,
+      "remove": 3,
+      "insert": [
+        "                if ( before > 0 )\n",
+        "                {\n",
+        "                    CopyLongs( rightInt->Keys, parent->Keys + SplitLeft + 1, before );\n",
+        "                    CopyLongs( rightInt->Values, parent->Values + SplitLeft + 1, before );\n"
+      ]
+    },
+    {
+      "line": 547,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                rightInt->Keys[before] = promotedKey;\n",
+        "                rightInt->Values[before] = promotedVal;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 550,
+      "remove": 3,
+      "insert": [
+        "                if ( after > 0 )\n",
+        "                {\n",
+        "                    CopyLongs( rightInt->Keys + before + 1, parent->Keys + idx, after );\n",
+        "                    CopyLongs( rightInt->Values + before + 1, parent->Values + idx, after );\n"
+      ]
+    },
+    {
+      "line": 554,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                // The children move the same way, with the new right child in its place.\n"
+      ]
+    },
+    {
+      "line": 555,
+      "remove": 4,
+      "insert": [
+        "                CopyInts( rightInt->Children, parent->Children + SplitLeft + 1, childBefore );\n",
+        "                rightInt->Children[childBefore] = rightChild;\n",
+        "\n",
+        "                if ( after > 0 )\n",
+        "                {\n",
+        "                    CopyInts( rightInt->Children + childBefore + 1, parent->Children + idx + 1, after );\n"
+      ]
+    },
+    {
+      "line": 564,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            // The middle key and the new right node move up to the next ancestor.\n",
+        "            promotedKey = nextKey;\n",
+        "            promotedVal = nextVal;\n"
+      ]
+    },
+    {
+      "line": 567,
+      "remove": 1,
+      "insert": [
+        "            rightChild = rightIntId;\n"
+      ]
+    },
+    {
+      "line": 571,
+      "remove": 2,
+      "insert": [
+        "        int newRootId = AllocInternal( );\n",
+        "        InternalNode* newRoot = _internals + ( nuint ) ( uint ) newRootId;\n"
+      ]
+    },
+    {
+      "line": 574,
+      "remove": 2,
+      "insert": [
+        "        newRoot->Keys[0] = promotedKey;\n",
+        "        newRoot->Values[0] = promotedVal;\n"
+      ]
+    },
+    {
+      "line": 577,
+      "remove": 1,
+      "insert": [
+        "        newRoot->Children[1] = rightChild;\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 584,
+      "remove": 1,
+      "insert": [
+        "    public bool Remove( long key )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 586,
+      "remove": 1,
+      "insert": [
+        "        if ( h == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 590,
+      "remove": 2,
+      "insert": [
+        "        if ( h == 1 )\n",
+        "        {\n",
+        "            // The root is a leaf, so it is allowed to shrink below MinKeys.\n",
+        "            LeafNode* rootLeaf = _leaves + ( nuint ) ( uint ) _root;\n"
+      ]
+    },
+    {
+      "line": 594,
+      "remove": 2,
+      "insert": [
+        "            int idx = key <= k[0] ? 0 : LowerBoundAny( k, c, key );\n",
+        "            if ( idx >= c || k[idx] != key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 598,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 599,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            if ( c == 1 )\n",
+        "            {\n",
+        "                FreeLeaf( _root );\n"
+      ]
+    },
+    {
+      "line": 603,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 605,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            ShiftLeft1( k, idx, c );\n",
+        "            ShiftLeft1( rootLeaf->Values, idx, c );\n"
+      ]
+    },
+    {
+      "line": 608,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 611,
+      "remove": 0,
+      "insert": [
+        "        // Descend through internal nodes, recording the path for rebalancing\n"
+      ]
+    },
+    {
+      "line": 616,
+      "remove": 4,
+      "insert": [
+        "        for ( int level = h; level > 1; level-- )\n",
+        "        {\n",
+        "            InternalNode* node = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 622,
+      "remove": 3,
+      "insert": [
+        "            int idx = 0;\n",
+        "            if ( key > k[0] )\n",
+        "            {\n",
+        "                idx = level == h\n",
+        "                    ? LowerBoundAny( k, c, key )\n",
+        "                    : LowerBoundNonRoot( k, c, key );\n",
+        "            }\n"
+      ]
+    },
+    {
+      "line": 626,
+      "remove": 1,
+      "insert": [
+        "            if ( idx < c && k[idx] == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 631,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                // The predecessor is the last key of the rightmost leaf in the left subtree.\n"
+      ]
+    },
+    {
+      "line": 632,
+      "remove": 3,
+      "insert": [
+        "                for ( int subLevel = level - 1; subLevel > 1; subLevel-- )\n",
+        "                {\n",
+        "                    InternalNode* sub = internals + ( nuint ) ( uint ) currId;\n",
+        "                    int subCount = sub->Count;\n"
+      ]
+    },
+    {
+      "line": 636,
+      "remove": 1,
+      "insert": [
+        "                    pathIdx[depth] = subCount;\n"
+      ]
+    },
+    {
+      "line": 638,
+      "remove": 1,
+      "insert": [
+        "                    currId = sub->Children[subCount];\n"
+      ]
+    },
+    {
+      "line": 640,
+      "remove": 5,
+      "insert": [
+        "\n",
+        "                LeafNode* predLeaf = _leaves + ( nuint ) ( uint ) currId;\n",
+        "                int predIdx = predLeaf->Count - 1;\n",
+        "                node->Keys[idx] = predLeaf->Keys[predIdx];\n",
+        "                node->Values[idx] = predLeaf->Values[predIdx];\n",
+        "                predLeaf->Count = predIdx;\n"
+      ]
+    },
+    {
+      "line": 646,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                if ( predIdx < MinKeys )\n",
+        "                {\n",
+        "                    RebalanceFromLeaf( currId, pathNodes, pathIdx, depth );\n"
+      ]
+    },
+    {
+      "line": 649,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 659,
+      "remove": 1,
+      "insert": [
+        "        LeafNode* leaf = _leaves + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 662,
+      "remove": 2,
+      "insert": [
+        "        int leafIdx = key <= leafKeys[0] ? 0 : LowerBoundNonRoot( leafKeys, leafCount, key );\n",
+        "        if ( leafIdx >= leafCount || leafKeys[leafIdx] != key )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 668,
+      "remove": 2,
+      "insert": [
+        "        ShiftLeft1( leafKeys, leafIdx, leafCount );\n",
+        "        ShiftLeft1( leaf->Values, leafIdx, leafCount );\n"
+      ]
+    },
+    {
+      "line": 673,
+      "remove": 2,
+      "insert": [
+        "        if ( newCount < MinKeys )\n",
+        "        {\n",
+        "            RebalanceFromLeaf( nodeId, pathNodes, pathIdx, depth );\n"
+      ]
+    },
+    {
+      "line": 676,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 679,
+      "remove": 2,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void RebalanceFromLeaf( int leafId, int* pathNodes, int* pathIdx, int depth )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 684,
+      "remove": 2,
+      "insert": [
+        "        InternalNode* parent = _internals + ( nuint ) ( uint ) parentId;\n",
+        "        LeafNode* curr = _leaves + ( nuint ) ( uint ) leafId;\n"
+      ]
+    },
+    {
+      "line": 688,
+      "remove": 1,
+      "insert": [
+        "        if ( childIdx > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 690,
+      "remove": 1,
+      "insert": [
+        "            LeafNode* left = _leaves + ( nuint ) ( uint ) leftId;\n"
+      ]
+    },
+    {
+      "line": 692,
+      "remove": 1,
+      "insert": [
+        "            if ( leftCount > MinKeys )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 695,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 696,
+      "remove": 1,
+      "insert": [
+        "                for ( int i = MinKeys - 2; i >= 0; i-- )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 700,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                // Rotate through the parent: left gives up its last move keys. The first of them becomes the\n",
+        "                // new separator, the old separator moves down into curr, and the others fill the front of curr.\n"
+      ]
+    },
+    {
+      "line": 702,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 703,
+      "remove": 3,
+      "insert": [
+        "                if ( move > 1 )\n",
+        "                {\n",
+        "                    CopyLongs( curr->Keys, left->Keys + newLeftCount + 1, move - 1 );\n",
+        "                    CopyLongs( curr->Values, left->Values + newLeftCount + 1, move - 1 );\n"
+      ]
+    },
+    {
+      "line": 707,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 711,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 717,
+      "remove": 1,
+      "insert": [
+        "        if ( childIdx < parentCount )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 719,
+      "remove": 1,
+      "insert": [
+        "            LeafNode* right = _leaves + ( nuint ) ( uint ) rightId;\n"
+      ]
+    },
+    {
+      "line": 721,
+      "remove": 1,
+      "insert": [
+        "            if ( rightCount > MinKeys )\n",
+        "            {\n",
+        "                // Rotate through the parent: right gives up its first move keys. The last of them becomes the\n",
+        "                // new separator, the old separator moves down to the end of curr, and the others follow it.\n"
+      ]
+    },
+    {
+      "line": 725,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "                if ( move > 1 )\n",
+        "                {\n",
+        "                    CopyLongs( curr->Keys + MinKeys, right->Keys, move - 1 );\n",
+        "                    CopyLongs( curr->Values + MinKeys, right->Values, move - 1 );\n"
+      ]
+    },
+    {
+      "line": 729,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 731,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                // Close the gap at the front of right\n"
+      ]
+    },
+    {
+      "line": 732,
+      "remove": 1,
+      "insert": [
+        "                for ( int i = 0; i < remRight; i++ )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 736,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 738,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 744,
+      "remove": 2,
+      "insert": [
+        "            CopyLongs( curr->Keys + MinKeys, right->Keys, rightCount );\n",
+        "            CopyLongs( curr->Values + MinKeys, right->Values, rightCount );\n"
+      ]
+    },
+    {
+      "line": 747,
+      "remove": 1,
+      "insert": [
+        "            FreeLeaf( rightId );\n"
+      ]
+    },
+    {
+      "line": 749,
+      "remove": 3,
+      "insert": [
+        "            // Remove the separator and the right child from the parent\n",
+        "            ShiftLeft1( parent->Keys, childIdx, parentCount );\n",
+        "            ShiftLeft1( parent->Values, childIdx, parentCount );\n",
+        "            ShiftLeft1( parent->Children, childIdx + 1, parentCount + 1 );\n"
+      ]
+    },
+    {
+      "line": 753,
+      "remove": 1,
+      "insert": [
+        "        }\n",
+        "        else\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 757,
+      "remove": 1,
+      "insert": [
+        "            LeafNode* left = _leaves + ( nuint ) ( uint ) leftId;\n"
+      ]
+    },
+    {
+      "line": 761,
+      "remove": 2,
+      "insert": [
+        "            CopyLongs( left->Keys + leftCount + 1, curr->Keys, MinKeys - 1 );\n",
+        "            CopyLongs( left->Values + leftCount + 1, curr->Values, MinKeys - 1 );\n"
+      ]
+    },
+    {
+      "line": 764,
+      "remove": 1,
+      "insert": [
+        "            FreeLeaf( leafId );\n"
+      ]
+    },
+    {
+      "line": 772,
+      "remove": 3,
+      "insert": [
+        "        if ( depth == 0 )\n",
+        "        {\n",
+        "            if ( parent->Count == 0 )\n",
+        "            {\n",
+        "                FreeInternal( parentId );\n"
+      ]
+    },
+    {
+      "line": 778,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 781,
+      "remove": 2,
+      "insert": [
+        "        if ( parent->Count < MinKeys )\n",
+        "        {\n",
+        "            RebalanceInternal( parentId, pathNodes, pathIdx, depth );\n"
+      ]
+    },
+    {
+      "line": 786,
+      "remove": 1,
+      "insert": [
+        "    private void RebalanceInternal( int nodeId, int* pathNodes, int* pathIdx, int depth )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 788,
+      "remove": 1,
+      "insert": [
+        "        while ( depth > 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 792,
+      "remove": 2,
+      "insert": [
+        "            InternalNode* parent = internals + ( nuint ) ( uint ) parentId;\n",
+        "            InternalNode* curr = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 796,
+      "remove": 1,
+      "insert": [
+        "            if ( childIdx > 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 798,
+      "remove": 1,
+      "insert": [
+        "                InternalNode* left = internals + ( nuint ) ( uint ) leftId;\n"
+      ]
+    },
+    {
+      "line": 800,
+      "remove": 1,
+      "insert": [
+        "                if ( leftCount > MinKeys )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 803,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    // Shift the keys and children of curr right by move\n",
+        "                    for ( int i = MinKeys - 2; i >= 0; i-- )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 807,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    for ( int i = MinKeys - 1; i >= 0; i-- )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 810,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                    // Rotate through the parent, as in RebalanceFromLeaf, and move the last move children of left too.\n"
+      ]
+    },
+    {
+      "line": 812,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 813,
+      "remove": 3,
+      "insert": [
+        "                    if ( move > 1 )\n",
+        "                    {\n",
+        "                        CopyLongs( curr->Keys, left->Keys + newLeftCount + 1, move - 1 );\n",
+        "                        CopyLongs( curr->Values, left->Values + newLeftCount + 1, move - 1 );\n"
+      ]
+    },
+    {
+      "line": 817,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    CopyInts( curr->Children, left->Children + newLeftCount + 1, move );\n"
+      ]
+    },
+    {
+      "line": 822,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 828,
+      "remove": 1,
+      "insert": [
+        "            if ( childIdx < parentCount )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 830,
+      "remove": 1,
+      "insert": [
+        "                InternalNode* right = internals + ( nuint ) ( uint ) rightId;\n"
+      ]
+    },
+    {
+      "line": 832,
+      "remove": 1,
+      "insert": [
+        "                if ( rightCount > MinKeys )\n",
+        "                {\n",
+        "                    // Rotate through the parent, as in RebalanceFromLeaf, and move the first move children of right too.\n"
+      ]
+    },
+    {
+      "line": 836,
+      "remove": 3,
+      "insert": [
+        "\n",
+        "                    if ( move > 1 )\n",
+        "                    {\n",
+        "                        CopyLongs( curr->Keys + MinKeys, right->Keys, move - 1 );\n",
+        "                        CopyLongs( curr->Values + MinKeys, right->Values, move - 1 );\n"
+      ]
+    },
+    {
+      "line": 840,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    CopyInts( curr->Children + MinKeys, right->Children, move );\n"
+      ]
+    },
+    {
+      "line": 843,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                    // Close the gap at the front of right\n"
+      ]
+    },
+    {
+      "line": 844,
+      "remove": 1,
+      "insert": [
+        "                    for ( int i = 0; i < remRight; i++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 848,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    for ( int i = 0; i <= remRight; i++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 851,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 853,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 859,
+      "remove": 3,
+      "insert": [
+        "                CopyLongs( curr->Keys + MinKeys, right->Keys, rightCount );\n",
+        "                CopyLongs( curr->Values + MinKeys, right->Values, rightCount );\n",
+        "                CopyInts( curr->Children + MinKeys, right->Children, rightCount + 1 );\n"
+      ]
+    },
+    {
+      "line": 863,
+      "remove": 1,
+      "insert": [
+        "                FreeInternal( rightId );\n"
+      ]
+    },
+    {
+      "line": 865,
+      "remove": 3,
+      "insert": [
+        "                // Remove the separator and the right child from the parent\n",
+        "                ShiftLeft1( parent->Keys, childIdx, parentCount );\n",
+        "                ShiftLeft1( parent->Values, childIdx, parentCount );\n",
+        "                ShiftLeft1( parent->Children, childIdx + 1, parentCount + 1 );\n"
+      ]
+    },
+    {
+      "line": 869,
+      "remove": 1,
+      "insert": [
+        "            }\n",
+        "            else\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 873,
+      "remove": 1,
+      "insert": [
+        "                InternalNode* left = internals + ( nuint ) ( uint ) leftId;\n"
+      ]
+    },
+    {
+      "line": 877,
+      "remove": 3,
+      "insert": [
+        "                CopyLongs( left->Keys + leftCount + 1, curr->Keys, MinKeys - 1 );\n",
+        "                CopyLongs( left->Values + leftCount + 1, curr->Values, MinKeys - 1 );\n",
+        "                CopyInts( left->Children + leftCount + 1, curr->Children, MinKeys );\n"
+      ]
+    },
+    {
+      "line": 881,
+      "remove": 1,
+      "insert": [
+        "                FreeInternal( nodeId );\n"
+      ]
+    },
+    {
+      "line": 883,
+      "remove": 0,
+      "insert": [
+        "                // The separator and curr were the last key and child of the parent\n"
+      ]
+    },
+    {
+      "line": 887,
+      "remove": 3,
+      "insert": [
+        "            // Check if parent underflowed (or if root became empty)\n",
+        "            if ( depth == 0 )\n",
+        "            {\n",
+        "                if ( parent->Count == 0 )\n",
+        "                {\n",
+        "                    FreeInternal( parentId );\n"
+      ]
+    },
+    {
+      "line": 893,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 896,
+      "remove": 1,
+      "insert": [
+        "            if ( parent->Count >= MinKeys )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 899,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 905,
+      "remove": 1,
+      "insert": [
+        "    public int Range( long lo, long hi, long[] outKeys, long[] outVals, int limit )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 907,
+      "remove": 1,
+      "insert": [
+        "        if ( limit <= 0 || lo > hi || h == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 911,
+      "remove": 4,
+      "insert": [
+        "        fixed ( long* dstKeys = outKeys )\n",
+        "        fixed ( long* dstVals = outVals )\n",
+        "        {\n",
+        "            if ( h == 1 )\n",
+        "            {\n",
+        "                // The root is a leaf: copy straight out of it.\n",
+        "                LeafNode* rootLeaf = _leaves + ( nuint ) ( uint ) _root;\n"
+      ]
+    },
+    {
+      "line": 917,
+      "remove": 1,
+      "insert": [
+        "                int start = LowerBoundAny( k, c, lo );\n"
+      ]
+    },
+    {
+      "line": 919,
+      "remove": 4,
+      "insert": [
+        "                if ( avail <= 0 )\n",
+        "                {\n",
+        "                    return 0;\n",
+        "                }\n",
+        "\n",
+        "                if ( avail <= limit && k[c - 1] <= hi )\n",
+        "                {\n",
+        "                    CopyLongs( dstKeys, k + start, avail );\n",
+        "                    CopyLongs( dstVals, rootLeaf->Values + start, avail );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 925,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 928,
+      "remove": 1,
+      "insert": [
+        "                for ( int i = start; i < end; i++ )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 930,
+      "remove": 1,
+      "insert": [
+        "                    if ( key > hi )\n",
+        "                    {\n",
+        "                        break;\n",
+        "                    }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 935,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 938,
+      "remove": 0,
+      "insert": [
+        "            // Descend to lo, keeping each internal node that still has keys >= lo to resume from later\n"
+      ]
+    },
+    {
+      "line": 943,
+      "remove": 4,
+      "insert": [
+        "            for ( int level = h; level > 1; level-- )\n",
+        "            {\n",
+        "                InternalNode* node = internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 950,
+      "remove": 3,
+      "insert": [
+        "                    ? LowerBoundAny( k, c, lo )\n",
+        "                    : LowerBoundNonRoot( k, c, lo );\n",
+        "                if ( idx < c )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 957,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    if ( k[idx] == lo )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 962,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 969,
+      "remove": 2,
+      "insert": [
+        "            if ( !exactLoInInternal )\n",
+        "            {\n",
+        "                LeafNode* leaf = leaves + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 973,
+      "remove": 1,
+      "insert": [
+        "                int start = LowerBoundNonRoot( k, c, lo );\n"
+      ]
+    },
+    {
+      "line": 975,
+      "remove": 1,
+      "insert": [
+        "                if ( avail > 0 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 977,
+      "remove": 3,
+      "insert": [
+        "                    if ( avail <= limit && lastKey <= hi )\n",
+        "                    {\n",
+        "                        CopyLongs( dstKeys, k + start, avail );\n",
+        "                        CopyLongs( dstVals, leaf->Values + start, avail );\n"
+      ]
+    },
+    {
+      "line": 981,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                        if ( written == limit || lastKey == hi )\n",
+        "                        {\n"
+      ]
+    },
+    {
+      "line": 984,
+      "remove": 1,
+      "insert": [
+        "                    }\n",
+        "                    else\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 987,
+      "remove": 1,
+      "insert": [
+        "                        for ( int i = start; i < end; i++ )\n",
+        "                        {\n"
+      ]
+    },
+    {
+      "line": 989,
+      "remove": 1,
+      "insert": [
+        "                            if ( key > hi )\n",
+        "                            {\n",
+        "                                return written;\n",
+        "                            }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 994,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1000,
+      "remove": 1,
+      "insert": [
+        "            while ( sp > 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1002,
+      "remove": 1,
+      "insert": [
+        "                InternalNode* node = internals + ( nuint ) ( uint ) stack[sp].NodeId;\n"
+      ]
+    },
+    {
+      "line": 1010,
+      "remove": 1,
+      "insert": [
+        "                if ( level == 2 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1012,
+      "remove": 1,
+      "insert": [
+        "                    for ( ; idx < c; idx++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1014,
+      "remove": 1,
+      "insert": [
+        "                        if ( sepKey > hi )\n",
+        "                        {\n",
+        "                            return written;\n",
+        "                        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1018,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 1020,
+      "remove": 1,
+      "insert": [
+        "                        if ( written == limit || sepKey == hi )\n",
+        "                        {\n",
+        "                            return written;\n",
+        "                        }\n",
+        "\n",
+        "                        // Then the leaf to the right of the separator\n",
+        "                        LeafNode* leaf = leaves + ( nuint ) ( uint ) nc[idx + 1];\n"
+      ]
+    },
+    {
+      "line": 1025,
+      "remove": 3,
+      "insert": [
+        "                        if ( lc <= rem && lastKey <= hi )\n",
+        "                        {\n",
+        "                            CopyLongs( dstKeys + written, lk, lc );\n",
+        "                            CopyLongs( dstVals + written, leaf->Values, lc );\n"
+      ]
+    },
+    {
+      "line": 1029,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "                            if ( written == limit || lastKey == hi )\n",
+        "                            {\n",
+        "                                return written;\n",
+        "                            }\n",
+        "                        }\n",
+        "                        else\n",
+        "                        {\n"
+      ]
+    },
+    {
+      "line": 1033,
+      "remove": 1,
+      "insert": [
+        "                            for ( int j = 0; j < end; j++ )\n",
+        "                            {\n"
+      ]
+    },
+    {
+      "line": 1035,
+      "remove": 1,
+      "insert": [
+        "                                if ( key > hi )\n",
+        "                                {\n",
+        "                                    return written;\n",
+        "                                }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1040,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1043,
+      "remove": 2,
+      "insert": [
+        "                }\n",
+        "                else\n",
+        "                {\n",
+        "                    for ( ; idx < c; idx++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1046,
+      "remove": 1,
+      "insert": [
+        "                        if ( sepKey > hi )\n",
+        "                        {\n",
+        "                            return written;\n",
+        "                        }\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 1050,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 1052,
+      "remove": 1,
+      "insert": [
+        "                        if ( written == limit || sepKey == hi )\n",
+        "                        {\n",
+        "                            return written;\n",
+        "                        }\n",
+        "\n",
+        "                        if ( RangeSubtree( nc[idx + 1], level - 1, hi, dstKeys, dstVals, ref written, limit ) )\n",
+        "                        {\n"
+      ]
+    },
+    {
+      "line": 1065,
+      "remove": 2,
+      "insert": [
+        "    private bool RangeSubtree( int nodeId, int level, long hi, long* dstKeys, long* dstVals, ref int written, int limit )\n",
+        "    {\n",
+        "        InternalNode* node = _internals + ( nuint ) ( uint ) nodeId;\n"
+      ]
+    },
+    {
+      "line": 1072,
+      "remove": 1,
+      "insert": [
+        "        if ( level == 2 )\n",
+        "        {\n",
+        "            // Children are leaves: emit leaf, separator, leaf, ... and keep the output position in a local\n",
+        "            // that is stored back to written before each return.\n"
+      ]
+    },
+    {
+      "line": 1075,
+      "remove": 2,
+      "insert": [
+        "            for ( int i = 0; ; i++ )\n",
+        "            {\n",
+        "                LeafNode* leaf = leaves + ( nuint ) ( uint ) nc[i];\n"
+      ]
+    },
+    {
+      "line": 1081,
+      "remove": 3,
+      "insert": [
+        "                if ( lc <= rem && lastKey <= hi )\n",
+        "                {\n",
+        "                    CopyLongs( dstKeys + w, lk, lc );\n",
+        "                    CopyLongs( dstVals + w, leaf->Values, lc );\n"
+      ]
+    },
+    {
+      "line": 1085,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                    if ( w == limit || lastKey == hi )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1087,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1089,
+      "remove": 1,
+      "insert": [
+        "                }\n",
+        "                else\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1092,
+      "remove": 1,
+      "insert": [
+        "                    for ( int j = 0; j < end; j++ )\n",
+        "                    {\n"
+      ]
+    },
+    {
+      "line": 1094,
+      "remove": 1,
+      "insert": [
+        "                        if ( key > hi )\n",
+        "                        {\n"
+      ]
+    },
+    {
+      "line": 1096,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1098,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1102,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1103,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1106,
+      "remove": 1,
+      "insert": [
+        "                if ( i == c )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1108,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1112,
+      "remove": 1,
+      "insert": [
+        "                if ( sepKey > hi )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1114,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1116,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1119,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                if ( w == limit || sepKey == hi )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 1121,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1126,
+      "remove": 2,
+      "insert": [
+        "        // Children are internal nodes: recurse into each child, emitting the separators between them.\n",
+        "        for ( int i = 0; ; i++ )\n",
+        "        {\n",
+        "            if ( RangeSubtree( nc[i], level - 1, hi, dstKeys, dstVals, ref written, limit ) )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1130,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            if ( i == c )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1133,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1134,
+      "remove": 1,
+      "insert": [
+        "            if ( sepKey > hi )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 1137,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 1142,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "            if ( w == limit || sepKey == hi )\n",
+        "            {\n"
+      ]
+    }
+  ]
+}

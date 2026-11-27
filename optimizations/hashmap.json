@@ -1,0 +1,663 @@
+{
+  "source_url": "https://ben-chmarks.com/benchmarks/hashmap/solutions/gemini-4-neon_high/csharp/HashMap.cs",
+  "source_sha256": "4b728c6e22d5b3e06768ac9c7613499a020747a7b1dcef94bc2f22e9871ac4b3",
+  "result_sha256": "00ca208cc3afd3c8aa7d7ea185e7f7beef68bba0f07052e13ebce15a50a29284",
+  "hunks": [
+    {
+      "line": 5,
+      "remove": 5,
+      "insert": [
+        "public sealed unsafe class HashMap\n",
+        "{\n",
+        "    // Fibonacci hashing: the top bits of key * HashMultiplier pick a key's home slot.\n",
+        "    private const ulong HashMultiplier = 0x9E3779B97F4A7C15UL;\n",
+        "    private const nuint InitialCapacity = 16;\n",
+        "    private const int InitialShift = 60; // 64 - 4\n",
+        "    private const int InitialThreshold = 14; // 16 * 7 / 8\n"
+      ]
+    },
+    {
+      "line": 11,
+      "remove": 2,
+      "insert": [
+        "    [StructLayout( LayoutKind.Sequential )]\n",
+        "    private struct Entry\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 19,
+      "remove": 1,
+      "insert": [
+        "    private long _zeroValue;\n",
+        "    private bool _hasZero;\n"
+      ]
+    },
+    {
+      "line": 25,
+      "remove": 2,
+      "insert": [
+        "    public HashMap( )\n",
+        "    {\n",
+        "        Entry* slots = ( Entry* ) NativeMemory.AllocZeroed( InitialCapacity, ( nuint ) sizeof( Entry ) );\n"
+      ]
+    },
+    {
+      "line": 28,
+      "remove": 4,
+      "insert": [
+        "        _slotsEnd = slots + InitialCapacity;\n",
+        "        _mask = InitialCapacity - 1;\n",
+        "        _shift = InitialShift;\n"
+      ]
+    },
+    {
+      "line": 33,
+      "remove": 1,
+      "insert": [
+        "        _threshold = InitialThreshold;\n"
+      ]
+    },
+    {
+      "line": 36,
+      "remove": 1,
+      "insert": [
+        "    ~HashMap( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 38,
+      "remove": 1,
+      "insert": [
+        "        if ( slots != null )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 40,
+      "remove": 1,
+      "insert": [
+        "            NativeMemory.Free( slots );\n"
+      ]
+    },
+    {
+      "line": 46,
+      "remove": 1,
+      "insert": [
+        "    public int Capacity( ) => ( int ) (_mask + 1);\n"
+      ]
+    },
+    {
+      "line": 48,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool TryGet( long key, out long value )\n",
+        "    {\n",
+        "        if ( key == 0 )\n",
+        "        {\n",
+        "            // Zero marks an empty slot, so the zero key lives in two fields. Reading them\n",
+        "            // here instead of calling out keeps the caller's loop free of calls and spills.\n",
+        "            value = _zeroValue;\n",
+        "\n",
+        "            return _hasZero;\n"
+      ]
+    },
+    {
+      "line": 53,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 54,
+      "remove": 3,
+      "insert": [
+        "        nuint mask = _mask;\n",
+        "        nuint i = ( nuint ) (unchecked(( ulong ) key * HashMultiplier) >> _shift);\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            Entry* e = slots + i;\n"
+      ]
+    },
+    {
+      "line": 58,
+      "remove": 1,
+      "insert": [
+        "            if ( sk == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 60,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 62,
+      "remove": 4,
+      "insert": [
+        "\n",
+        "            if ( sk == 0 )\n",
+        "            {\n",
+        "                Unsafe.SkipInit( out value );\n",
+        "\n",
+        "                return false;\n",
+        "            }\n",
+        "\n",
+        "            i = (i + 1) & mask;\n",
+        "        }\n",
+        "    }\n",
+        "\n",
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool Insert( long key, long value )\n",
+        "    {\n",
+        "        if ( key == 0 )\n",
+        "        {\n",
+        "            return InsertZero( value );\n",
+        "        }\n",
+        "\n",
+        "        Entry* slots = _slots;\n",
+        "        Entry* e = slots + ( nuint ) (unchecked(( ulong ) key * HashMultiplier) >> _shift);\n",
+        "        Entry* end = _slotsEnd;\n",
+        "        while ( true )\n",
+        "        {\n",
+        "            long sk = e->Key;\n",
+        "            if ( sk == key )\n",
+        "            {\n",
+        "                e->Value = value;\n",
+        "\n",
+        "                return false;\n",
+        "            }\n",
+        "\n",
+        "            if ( sk == 0 )\n",
+        "            {\n",
+        "                if ( _count == _threshold )\n",
+        "                {\n",
+        "                    GrowAndInsert( key, value );\n",
+        "\n",
+        "                    return true;\n"
+      ]
+    },
+    {
+      "line": 67,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                e->Key = key;\n",
+        "                e->Value = value;\n",
+        "                _count++;\n",
+        "\n",
+        "                return true;\n"
+      ]
+    },
+    {
+      "line": 68,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 69,
+      "remove": 1,
+      "insert": [
+        "            if ( e == end )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 75,
+      "remove": 6,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private bool InsertZero( long value )\n",
+        "    {\n",
+        "        if ( _hasZero )\n",
+        "        {\n",
+        "            _zeroValue = value;\n",
+        "\n",
+        "            return false;\n"
+      ]
+    },
+    {
+      "line": 82,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        if ( _count == _threshold )\n",
+        "        {\n",
+        "            Grow( );\n",
+        "        }\n",
+        "\n",
+        "        _zeroValue = value;\n",
+        "        _hasZero = true;\n",
+        "        _count++;\n",
+        "\n",
+        "        return true;\n"
+      ]
+    },
+    {
+      "line": 86,
+      "remove": 5,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private void GrowAndInsert( long key, long value )\n",
+        "    {\n",
+        "        Grow( );\n",
+        "\n",
+        "        // The key is known to be absent, so it takes the first empty slot from its home.\n"
+      ]
+    },
+    {
+      "line": 92,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 94,
+      "remove": 18,
+      "insert": [
+        "        Entry* e = slots + ( nuint ) (unchecked(( ulong ) key * HashMultiplier) >> _shift);\n",
+        "        while ( e->Key != 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 113,
+      "remove": 1,
+      "insert": [
+        "            if ( e == end )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 117,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 119,
+      "remove": 34,
+      "insert": []
+    },
+    {
+      "line": 158,
+      "remove": 1,
+      "insert": [
+        "    private void Grow( )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 161,
+      "remove": 1,
+      "insert": []
+    },
+    {
+      "line": 166,
+      "remove": 1,
+      "insert": [
+        "        Entry* newSlots = ( Entry* ) NativeMemory.AllocZeroed( newCap, ( nuint ) sizeof( Entry ) );\n"
+      ]
+    },
+    {
+      "line": 169,
+      "remove": 1,
+      "insert": [
+        "        // move every entry to its home slot, or the next free one, in the new table\n",
+        "        for ( Entry* src = oldSlots; src < oldEnd; src++ )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 171,
+      "remove": 1,
+      "insert": [
+        "            if ( k == 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 174,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "            Entry* dst = newSlots + ( nuint ) (unchecked(( ulong ) k * HashMultiplier) >> newShift);\n",
+        "            while ( dst->Key != 0 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 177,
+      "remove": 1,
+      "insert": [
+        "                if ( dst == newEnd )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 181,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 183,
+      "remove": 11,
+      "insert": []
+    },
+    {
+      "line": 200,
+      "remove": 2,
+      "insert": [
+        "        _threshold = ( int ) ((newCap >> 3) * 7); // grow again at 7/8 full\n"
+      ]
+    },
+    {
+      "line": 203,
+      "remove": 1,
+      "insert": [
+        "        NativeMemory.Free( oldSlots );\n"
+      ]
+    },
+    {
+      "line": 206,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.AggressiveInlining )]\n",
+        "    public bool Remove( long key )\n",
+        "    {\n",
+        "        if ( key == 0 )\n",
+        "        {\n",
+        "            return RemoveZero( );\n"
+      ]
+    },
+    {
+      "line": 211,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 212,
+      "remove": 1,
+      "insert": [
+        "        Entry* e = slots + ( nuint ) (unchecked(( ulong ) key * HashMultiplier) >> _shift);\n"
+      ]
+    },
+    {
+      "line": 214,
+      "remove": 1,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 216,
+      "remove": 1,
+      "insert": [
+        "            if ( sk == key )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 218,
+      "remove": 0,
+      "insert": [
+        "\n",
+        "                // There are no tombstones. If the next slot is empty, the cluster ends here and the\n",
+        "                // slot is just cleared; otherwise BackwardShift moves later entries back.\n"
+      ]
+    },
+    {
+      "line": 219,
+      "remove": 1,
+      "insert": [
+        "                if ( next == end )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 222,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                if ( next->Key == 0 )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 224,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 226,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "                BackwardShift( slots, ( nuint ) (e - slots), ( nuint ) (next - slots) );\n",
+        "\n"
+      ]
+    },
+    {
+      "line": 229,
+      "remove": 4,
+      "insert": [
+        "\n",
+        "            if ( sk == 0 )\n",
+        "            {\n",
+        "                return false;\n"
+      ]
+    },
+    {
+      "line": 234,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 235,
+      "remove": 1,
+      "insert": [
+        "            if ( e == end )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 241,
+      "remove": 4,
+      "insert": [
+        "    [MethodImpl( MethodImplOptions.NoInlining )]\n",
+        "    private bool RemoveZero( )\n",
+        "    {\n",
+        "        if ( !_hasZero )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 247,
+      "remove": 1,
+      "insert": [
+        "\n",
+        "        _hasZero = false;\n"
+      ]
+    },
+    {
+      "line": 249,
+      "remove": 7,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 259,
+      "remove": 1,
+      "insert": [
+        "    private void BackwardShift( Entry* slots, nuint hole, nuint curr )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 262,
+      "remove": 18,
+      "insert": [
+        "        while ( true )\n",
+        "        {\n",
+        "            Entry* entry = slots + curr;\n",
+        "            long key = entry->Key;\n",
+        "            if ( key == 0 )\n",
+        "            {\n",
+        "                slots[hole].Key = 0;\n",
+        "\n",
+        "                return;\n"
+      ]
+    },
+    {
+      "line": 281,
+      "remove": 4,
+      "insert": [
+        "\n",
+        "            // The entry may fill the hole only if the hole lies between its home slot and its\n",
+        "            // current slot (distances wrap around the table); otherwise it stays in place.\n",
+        "            nuint home = ( nuint ) (unchecked(( ulong ) key * HashMultiplier) >> shift);\n",
+        "            if ( ((curr - home) & mask) >= ((curr - hole) & mask) )\n",
+        "            {\n",
+        "                slots[hole] = *entry;\n"
+      ]
+    },
+    {
+      "line": 287,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    },
+    {
+      "line": 291,
+      "remove": 1,
+      "insert": [
+        "    public int Scan( long[] outKeys, long[] outVals )\n",
+        "    {\n"
+      ]
+    },
+    {
+      "line": 293,
+      "remove": 1,
+      "insert": [
+        "        if ( count == 0 )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 296,
+      "remove": 2,
+      "insert": [
+        "\n",
+        "        fixed ( long* pKeys = outKeys )\n",
+        "        fixed ( long* pVals = outVals )\n",
+        "        {\n"
+      ]
+    },
+    {
+      "line": 299,
+      "remove": 1,
+      "insert": [
+        "            nuint uCount = ( nuint ) count;\n"
+      ]
+    },
+    {
+      "line": 301,
+      "remove": 2,
+      "insert": [
+        "            // the zero key is kept outside the table\n",
+        "            if ( _hasZero )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 304,
+      "remove": 1,
+      "insert": [
+        "                pVals[0] = _zeroValue;\n"
+      ]
+    },
+    {
+      "line": 306,
+      "remove": 1,
+      "insert": [
+        "                if ( outIdx == uCount )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 311,
+      "remove": 0,
+      "insert": [
+        "            // Copy four slots per step without branches. Every slot is written at its output\n",
+        "            // position, which moves on only past non-empty keys. While outIdx < uCount - 3, at\n",
+        "            // least four keys are left, so p[0..3] are inside the table and all writes stay below count.\n"
+      ]
+    },
+    {
+      "line": 312,
+      "remove": 1,
+      "insert": [
+        "            if ( uCount >= 4 )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 314,
+      "remove": 1,
+      "insert": [
+        "                while ( outIdx < safeEnd )\n",
+        "                {\n"
+      ]
+    },
+    {
+      "line": 324,
+      "remove": 4,
+      "insert": [
+        "                    nuint m0 = Unsafe.BitCast<bool, byte>( k0 != 0 );\n",
+        "                    nuint m1 = Unsafe.BitCast<bool, byte>( k1 != 0 );\n",
+        "                    nuint m2 = Unsafe.BitCast<bool, byte>( k2 != 0 );\n",
+        "                    nuint m3 = Unsafe.BitCast<bool, byte>( k3 != 0 );\n"
+      ]
+    },
+    {
+      "line": 348,
+      "remove": 1,
+      "insert": [
+        "            // the last few keys, one slot at a time\n",
+        "            while ( outIdx < uCount )\n",
+        "            {\n"
+      ]
+    },
+    {
+      "line": 353,
+      "remove": 1,
+      "insert": [
+        "                outIdx += Unsafe.BitCast<bool, byte>( k != 0 );\n"
+      ]
+    },
+    {
+      "line": 357,
+      "remove": 0,
+      "insert": [
+        "\n"
+      ]
+    }
+  ]
+}

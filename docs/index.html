@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How fast is C#? We timed the original C# code, a faster C# version and 10 other languages on the same 90 tests.">
+  <meta name="theme-color" content="#ffffff">
+  <title>How fast is C#?</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the results</a>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="mark" href="#main">C# benchmark</a>
+      <nav aria-label="Sections">
+        <a href="#leaderboard">Ranking</a>
+        <a href="#structures">Data structures</a>
+        <a href="#workloads">Tests</a>
+        <a href="#changes">C# changes</a>
+        <a href="#method">How we tested</a>
+      </nav>
+    </div>
+  </header>
+  <div class="banner" id="preview-banner" hidden>
+    <div class="wrap">These are early numbers from older tests. Some of them ran while the computer was busy with other work, so they are not reliable yet. New tests will replace them.</div>
+  </div>
+  <main id="main">
+    <section class="intro wrap" aria-labelledby="title">
+      <div class="intro-text">
+        <h1 id="title">How fast is C#?</h1>
+        <p class="lede">We timed 12 programs on the same computer: the original C# code, our faster C# version and 10 other languages. Each one runs the same 90 tests on 9 data structures.</p>
+      </div>
+      <dl class="stats" id="stats" aria-live="polite">
+        <div><dt>C# new, overall time</dt><dd>…</dd></div>
+        <div><dt>Place out of 12</dt><dd>…</dd></div>
+        <div><dt>Faster than the original</dt><dd>…</dd></div>
+      </dl>
+    </section>
+
+    <p class="wrap status" id="status" role="status">Loading the results…</p>
+    <noscript><p class="wrap status">The charts need JavaScript. You can still download the raw results: <a href="data/results.json">results.json</a>.</p></noscript>
+
+    <section id="leaderboard" class="block wrap" aria-labelledby="leaderboard-title">
+      <div class="block-head">
+        <h2 id="leaderboard-title">Ranking</h2>
+        <p>Overall time for each program. Each ball crosses its lane in the program's time, scaled so the fastest takes 1 second. Below, the same times as numbers: a lower time is better, and a longer bar is faster.</p>
+      </div>
+      <div class="race" id="race" aria-hidden="true"></div>
+      <ol class="board" id="board"></ol>
+    </section>
+
+    <section id="structures" class="block wrap" aria-labelledby="structures-title">
+      <div class="block-head">
+        <h2 id="structures-title">By data structure</h2>
+        <p>1.00 is the fastest program for that data structure. 1.50 means it took 1.5 times as long. Click a name to see its tests.</p>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-labelledby="structures-title">
+        <table class="matrix" id="matrix"></table>
+      </div>
+    </section>
+
+    <section id="workloads" class="block wrap" aria-labelledby="workloads-title">
+      <div class="block-head">
+        <h2 id="workloads-title">Tests</h2>
+        <p>Time for each test. Each dot is one program, and further left is faster.</p>
+      </div>
+      <div class="picker" id="picker" role="group" aria-label="Data structure"></div>
+      <div class="legend" aria-hidden="true">
+        <span><i class="dot dot-upd"></i>C# new</span>
+        <span><i class="dot dot-orig"></i>C# original</span>
+        <span><i class="dot dot-ref"></i>Other languages</span>
+      </div>
+      <div class="strips" id="strips"></div>
+      <details class="table-toggle">
+        <summary>Show these times as a table</summary>
+        <div class="scroll" tabindex="0" role="region" aria-label="Workload times">
+          <table class="times" id="times"></table>
+        </div>
+      </details>
+    </section>
+
+    <section id="changes" class="block wrap" aria-labelledby="changes-title">
+      <div class="block-head">
+        <h2 id="changes-title">What we changed in C#</h2>
+        <p>Each change is a small patch to the original code. The tests, and the results they check, stay the same.</p>
+      </div>
+      <ol class="changes" id="change-list"></ol>
+    </section>
+
+    <section id="method" class="block wrap method" aria-labelledby="method-title">
+      <div class="block-head">
+        <h2 id="method-title">How we tested</h2>
+      </div>
+      <div class="method-grid">
+        <div class="method-text" id="method-text"></div>
+        <div class="method-side">
+          <h3>Run it yourself</h3>
+          <p>You need Python 3.10 or newer, the .NET 11 SDK and the compilers in the table below. Change 6 to a CPU core your computer has.</p>
+          <pre><code>taskset -c 6 python3 bench.py --native-aot \
+  --full-references --interleave \
+  --quiet-gate 6 --repetitions 1 \
+  --output run.json
+python3 tools/make_results.py run.json</code></pre>
+          <ul class="links">
+            <li><a href="data/results.json" download>Download all timings</a></li>
+            <li><a href="https://github.com/devmobasa/how-fast-is-csharp">The code on GitHub</a></li>
+            <li><a href="https://ben-chmarks.com/gemini-neon/">The original benchmark</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-labelledby="builds-title">
+        <h3 id="builds-title" class="table-title">Programs</h3>
+        <table class="builds" id="builds"></table>
+      </div>
+    </section>
+  </main>
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <span>How fast is C#?</span>
+      <span id="generated"></span>
+    </div>
+  </footer>
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+</body>
+</html>
